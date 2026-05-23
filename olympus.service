@@ -1,0 +1,36 @@
+[Unit]
+Description=Olympus Crypto Trading Bot - Bitget Futures
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=%i
+WorkingDirectory=%h/olympus-bot
+ExecStart=%h/olympus-bot/venv/bin/python3 %h/olympus-bot/olympus.py
+Restart=on-failure
+RestartSec=10
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+# Umgebungsvariablen aus .env laden
+EnvironmentFile=%h/olympus-bot/.env
+
+# Ressourcenlimits
+LimitNOFILE=65536
+MemoryMax=1G
+CPUQuota=80%
+
+# Sicherheitseinstellungen
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=%h/olympus-bot
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=olympus-bot
+
+[Install]
+WantedBy=default.target
