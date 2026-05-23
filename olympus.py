@@ -78,7 +78,7 @@ CFG = {
         "BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT",
         "XRP/USDT:USDT", "DOGE/USDT:USDT", "ARB/USDT:USDT",
         "AVAX/USDT:USDT", "LINK/USDT:USDT", "OP/USDT:USDT",
-        "MATIC/USDT:USDT", "ADA/USDT:USDT", "DOT/USDT:USDT",
+        "POL/USDT:USDT", "ADA/USDT:USDT", "DOT/USDT:USDT",
         "NEAR/USDT:USDT", "APT/USDT:USDT", "SUI/USDT:USDT",
         "WIF/USDT:USDT", "PEPE/USDT:USDT", "FET/USDT:USDT",
     ],
@@ -765,7 +765,11 @@ async def update_correlations():
         return
     returns_data = {}
     for symbol in CFG["symbols"]:
-        candles = await fetch_ohlcv(symbol, "1h", CFG["correlation_window"] + 1)
+        try:
+            candles = await fetch_ohlcv(symbol, "1h", CFG["correlation_window"] + 1)
+        except Exception as e:
+            log.warning("Correlation skip %s: %s", symbol, e)
+            continue
         if candles and len(candles) > 10:
             closes = [c[4] for c in candles]
             rets = [(closes[i] - closes[i - 1]) / closes[i - 1] for i in range(1, len(closes))]
@@ -866,7 +870,11 @@ async def train_ml():
         return
     X_all, y_all = [], []
     for symbol in CFG["symbols"][:8]:
-        candles = await fetch_ohlcv(symbol, "5m", 500)
+        try:
+            candles = await fetch_ohlcv(symbol, "5m", 500)
+        except Exception as e:
+            log.warning("ML training skip %s: %s", symbol, e)
+            continue
         if not candles or len(candles) < 100:
             continue
         for i in range(50, len(candles) - 10):
@@ -1435,7 +1443,10 @@ async def scan_signals():
         if is_correlated_blocked(symbol):
             continue
 
-        candles = await fetch_ohlcv(symbol, "5m", 200)
+        try:
+            candles = await fetch_ohlcv(symbol, "5m", 200)
+        except Exception:
+            continue
         if not candles or len(candles) < 50:
             continue
 
