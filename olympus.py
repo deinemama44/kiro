@@ -1171,6 +1171,7 @@ async def open_trade(symbol, signal, equity):
     active_trades[symbol] = {
         "id": trade_id, "side": side, "entry": fill_price,
         "weighted_entry": fill_price, "size": contracts,
+        "original_size": contracts,
         "sl": sl_price, "sl_dist_original": sl_dist,
         "tp1": fill_price + sl_dist * CFG["tp1_r"] * mult,
         "tp2": signal["tp"], "trail_active": False, "trail_price": None,
@@ -1339,10 +1340,10 @@ async def close_position(symbol, trade, price, reason):
             tp1_pnl = (entry - tp1_price) * tp1_size
 
     pnl = remaining_pnl + tp1_pnl
-    # Fix #16: weighted R-multiple that accounts for TP1 partial
-    total_size = size + trade.get("tp1_filled_size", 0)
-    if sl_dist > 0 and total_size > 0:
-        r_mult = pnl / (sl_dist * total_size)
+    # Fix #16: R-multiple uses original entry size (before pyramiding/TP1)
+    original_entry_size = trade.get("original_size", trade["size"])
+    if sl_dist > 0 and original_entry_size > 0:
+        r_mult = pnl / (sl_dist * original_entry_size)
     else:
         r_mult = 0
 
@@ -1382,14 +1383,18 @@ async def close_all(reason="emergency"):
         contracts = float(pos.get("contracts", 0))
         if contracts > 0:
             cs = "sell" if side == "long" else "buy"
-            # Fix #8: calculate approximate PnL from position data before closing
+            # Fix #8: calculate approximate PnL from position data
             unrealized_pnl = float(pos.get("unrealizedPnl", 0) or 0)
-            if symbol in active_trades:
-                trade = active_trades[symbol]
-                mark_price = float(pos.get("markPrice", 0) or 0)
-                if mark_price > 0:
-                    await db_close_trade(trade["id"], mark_price, unrealized_pnl, 0)
-            await place_order(symbol, cs, contracts, params={"reduceOnly": True})
+            try:
+                await place_order(symbol, cs, contracts, params={"reduceOnly": True})
+                # Only record DB close after order succeeds
+                if symbol in active_trades:
+                    trade = active_trades[symbol]
+                    mark_price = float(pos.get("markPrice", 0) or 0)
+                    if mark_price > 0:
+                        await db_close_trade(trade["id"], mark_price, unrealized_pnl, 0)
+            except Exception as e:
+                log.error("close_all failed for %s: %s", symbol, e)
     await db_close_all_open()
     active_trades = {}
     # Fix #4: invalidate position cache so subsequent reads get fresh data
@@ -1522,9 +1527,17 @@ async def scan_signals():
         features = build_features(candles)
         ml_prob, ml_conf = ml_predict(features)
         # Fix #2: use ml_prob (winning probability 0-1) instead of ml_conf (always >= 0.5)
-        if ml_prob < CFG["ml_confidence_threshold"]:
-            continue
-        best_signal["confidence"] = (best_signal["confidence"] + ml_prob) / 2
+        # Direction-aware: for buys, ml_prob (P(bullish)) must be high;
+        # for sells, (1 - ml_prob) i.e. P(bearish) must be high
+        if best_signal["side"] == "buy":
+            if ml_prob < CFG["ml_confidence_threshold"]:
+                continue
+            ml_directional_conf = ml_prob
+        else:
+            if (1 - ml_prob) < CFG["ml_confidence_threshold"]:
+                continue
+            ml_directional_conf = 1 - ml_prob
+        best_signal["confidence"] = (best_signal["confidence"] + ml_directional_conf) / 2
 
         # Feature #3: funding rate
         funding = await fetch_funding_rate(symbol)
