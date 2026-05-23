@@ -428,6 +428,7 @@ async def init_exchange():
         log.info("Exchange ready, %d symbols", len(symbols_info))
     except Exception as e:
         log.error("Market load failed: %s", e)
+        exchange = None  # Fix #14: set None so health_check can attempt reconnection
 
 
 async def close_exchange():
@@ -438,9 +439,9 @@ async def close_exchange():
             pass
 
 
-@retry(max_attempts=3, delay=2.0, exceptions=(Exception,))
+@retry(max_attempts=3, delay=2.0, exceptions=(IOError, OSError, ConnectionError))
 async def fetch_ohlcv(symbol: str, timeframe: str = "5m", limit: int = 100):
-    """Fetch candles with cache (Bug #10, #11: longer TTL, batched)."""
+    """Fetch candles with cache (Bug #10, #11: longer TTL, batched). Fix #10: no retry on auth errors."""
     cache_key = f"{symbol}_{timeframe}"
     now = time.time()
     if cache_key in data_cache:
@@ -775,23 +776,25 @@ async def update_correlations():
             rets = [(closes[i] - closes[i - 1]) / closes[i - 1] for i in range(1, len(closes))]
             returns_data[symbol] = rets
     sym_list = list(returns_data.keys())
-    correlation_matrix = {}
+    # Fix #9: build in local variable, then atomic reference swap
+    new_matrix = {}
     for i, s1 in enumerate(sym_list):
-        correlation_matrix[s1] = {}
+        new_matrix[s1] = {}
         for j, s2 in enumerate(sym_list):
             if i == j:
-                correlation_matrix[s1][s2] = 1.0
+                new_matrix[s1][s2] = 1.0
                 continue
             r1, r2 = returns_data[s1], returns_data[s2]
             ml = min(len(r1), len(r2))
             if ml < 10:
-                correlation_matrix[s1][s2] = 0.0
+                new_matrix[s1][s2] = 0.0
                 continue
             try:
                 corr = float(np.corrcoef(r1[-ml:], r2[-ml:])[0, 1])
-                correlation_matrix[s1][s2] = corr if not math.isnan(corr) else 0.0
+                new_matrix[s1][s2] = corr if not math.isnan(corr) else 0.0
             except Exception:
-                correlation_matrix[s1][s2] = 0.0
+                new_matrix[s1][s2] = 0.0
+    correlation_matrix = new_matrix  # Fix #9: atomic reference swap
 
 
 def is_correlated_blocked(symbol: str) -> bool:
@@ -830,8 +833,8 @@ def build_features(candles) -> List[float]:
         hist / price if price > 0 else 0,
         adx / 100.0,
         (price - bb_l) / (bb_u - bb_l) if bb_u != bb_l else 0.5,
-        (closes[-1] - closes[-5]) / closes[-5] if len(closes) >= 5 and closes[-5] > 0 else 0,
-        (closes[-1] - closes[-10]) / closes[-10] if len(closes) >= 10 and closes[-10] > 0 else 0,
+        (closes[-1] - closes[-5]) / closes[-5] if len(closes) >= 5 and closes[-5] != 0 else 0,  # Fix #11: zero guard
+        (closes[-1] - closes[-10]) / closes[-10] if len(closes) >= 10 and closes[-10] != 0 else 0,  # Fix #11: zero guard
         (volumes[-1] / (sum(volumes[-20:]) / 20)) if len(volumes) >= 20 and sum(volumes[-20:]) > 0 else 1.0,
         1.0 if closes[-1] > closes[-2] else 0.0,
         (highs[-1] - lows[-1]) / closes[-1] if closes[-1] > 0 else 0,
@@ -885,8 +888,15 @@ async def train_ml():
             if not future_window:
                 continue
             future_high = max(c[2] for c in future_window)
+            future_low = min(c[3] for c in future_window)  # Fix #3: also detect bearish signals
             current = candles[i][4]
-            label = 1 if (future_high - current) / current > 0.003 else 0
+            # Fix #3: dual-direction training - label=1 if bullish, label=0 if bearish, skip neutral
+            if (future_high - current) / current > 0.003:
+                label = 1
+            elif (current - future_low) / current > 0.003:
+                label = 0
+            else:
+                continue  # Fix #3: skip neutral entries
             X_all.append(features)
             y_all.append(label)
     if len(X_all) < CFG["ml_min_samples"]:
@@ -932,6 +942,9 @@ async def strategy_trend(symbol, candles):
     ema21 = calc_ema(closes, 21)
     ema50 = calc_ema(closes, 50)
     if not ema9 or not ema21 or not ema50:
+        return None
+    # Fix #17: ensure EMAs have enough values for comparison
+    if len(ema50) < 2 or len(ema21) < 2 or len(ema9) < 2:
         return None
     adx = calc_adx(highs, lows, closes)
     if adx < 20:
@@ -1082,7 +1095,7 @@ def portfolio_heat(positions: List[Dict]) -> float:
         if sym in active_trades:
             trade = active_trades[sym]
             sl_dist = trade.get("sl_dist_original", 0)
-            size = float(pos.get("contracts", 0)) * float(pos.get("contractSize", 1))
+            size = float(pos.get("contracts", 0)) * float(pos.get("contractSize") or 1)  # Fix #6: handle None from ccxt
             if sl_dist > 0:
                 total_heat += sl_dist * size
     equity = peak_equity if peak_equity > 0 else 1.0
@@ -1147,6 +1160,9 @@ async def open_trade(symbol, signal, equity):
     slippage = abs(fill_price - price) / price
     slippage_log.append({"symbol": symbol, "expected": price, "actual": fill_price,
                          "slippage": slippage, "time": time.time()})
+    # Fix #12: prevent unbounded growth of slippage_log
+    if len(slippage_log) > 1000:
+        slippage_log[:] = slippage_log[-500:]
 
     trade_id = await db_open_trade(symbol, side, fill_price, contracts, strategy,
                                    sl_price, sl_dist, slippage)
@@ -1291,9 +1307,21 @@ async def close_position(symbol, trade, price, reason):
     size = trade["size"]
     sl_dist = trade["sl_dist_original"]
 
+    # Fix #7: fetch actual position size from exchange to prevent 'insufficient position' errors
     close_side = "sell" if side == "buy" else "buy"
-    if size > 0:
-        await place_order(symbol, close_side, size, params={"reduceOnly": True})
+    actual_size = size
+    try:
+        positions = await fetch_positions_once()
+        pos_map = {p["symbol"]: p for p in positions}
+        if symbol in pos_map:
+            actual_contracts = float(pos_map[symbol].get("contracts", 0))
+            if actual_contracts > 0:
+                actual_size = actual_contracts
+    except Exception:
+        pass  # Fix #7: fall back to trade["size"] if fetch fails
+
+    if actual_size > 0:
+        await place_order(symbol, close_side, actual_size, params={"reduceOnly": True})
 
     # Calculate PnL including TP1 partial if it was hit
     if side == "buy":
@@ -1311,10 +1339,12 @@ async def close_position(symbol, trade, price, reason):
             tp1_pnl = (entry - tp1_price) * tp1_size
 
     pnl = remaining_pnl + tp1_pnl
-    if side == "buy":
-        r_mult = (price - entry) / sl_dist if sl_dist > 0 else 0
+    # Fix #16: weighted R-multiple that accounts for TP1 partial
+    total_size = size + trade.get("tp1_filled_size", 0)
+    if sl_dist > 0 and total_size > 0:
+        r_mult = pnl / (sl_dist * total_size)
     else:
-        r_mult = (entry - price) / sl_dist if sl_dist > 0 else 0
+        r_mult = 0
 
     daily_pnl += pnl
     if pnl > 0:
@@ -1344,7 +1374,7 @@ async def close_position(symbol, trade, price, reason):
 
 async def close_all(reason="emergency"):
     """Bug #8: close all positions AND DB records."""
-    global active_trades
+    global active_trades, position_cache, position_cache_time
     positions = await fetch_positions_once()
     for pos in positions:
         symbol = pos["symbol"]
@@ -1352,9 +1382,19 @@ async def close_all(reason="emergency"):
         contracts = float(pos.get("contracts", 0))
         if contracts > 0:
             cs = "sell" if side == "long" else "buy"
+            # Fix #8: calculate approximate PnL from position data before closing
+            unrealized_pnl = float(pos.get("unrealizedPnl", 0) or 0)
+            if symbol in active_trades:
+                trade = active_trades[symbol]
+                mark_price = float(pos.get("markPrice", 0) or 0)
+                if mark_price > 0:
+                    await db_close_trade(trade["id"], mark_price, unrealized_pnl, 0)
             await place_order(symbol, cs, contracts, params={"reduceOnly": True})
     await db_close_all_open()
     active_trades = {}
+    # Fix #4: invalidate position cache so subsequent reads get fresh data
+    position_cache = []
+    position_cache_time = 0
     log.warning("All positions closed: %s", reason)
     await tg_send(f"\U0001f6a8 ALLE POSITIONEN GESCHLOSSEN\nGrund: {reason}")
 
@@ -1440,6 +1480,12 @@ async def scan_signals():
     for symbol in CFG["symbols"]:
         if symbol in active_trades:
             continue
+
+        # Fix #5: check cooldown BEFORE expensive mtf_score/fetch_ohlcv calls
+        last_close = last_closed_at.get(symbol, 0)
+        if time.time() - last_close < cooldown_seconds():
+            continue
+
         if is_correlated_blocked(symbol):
             continue
 
@@ -1475,9 +1521,10 @@ async def scan_signals():
         # ML check
         features = build_features(candles)
         ml_prob, ml_conf = ml_predict(features)
-        if ml_conf < CFG["ml_confidence_threshold"]:
+        # Fix #2: use ml_prob (winning probability 0-1) instead of ml_conf (always >= 0.5)
+        if ml_prob < CFG["ml_confidence_threshold"]:
             continue
-        best_signal["confidence"] = (best_signal["confidence"] + ml_conf) / 2
+        best_signal["confidence"] = (best_signal["confidence"] + ml_prob) / 2
 
         # Feature #3: funding rate
         funding = await fetch_funding_rate(symbol)
@@ -1491,11 +1538,6 @@ async def scan_signals():
         price = candles[-1][4]
         if vp["poc"] > 0 and abs(price - vp["poc"]) / price < 0.01:
             best_signal["confidence"] *= 1.1
-
-        # Feature #13: cooldown
-        last_close = last_closed_at.get(symbol, 0)
-        if time.time() - last_close < cooldown_seconds():
-            continue
 
         await open_trade(symbol, best_signal, equity)
         await asyncio.sleep(0.5)
@@ -1649,7 +1691,7 @@ async def handle_ask(question: str) -> str:
     try:
         import aiohttp
         url = (f"https://generativelanguage.googleapis.com/v1beta/"
-               f"models/gemini-pro:generateContent?key={GEMINI_KEY}")
+               f"models/gemini-2.0-flash:generateContent?key={GEMINI_KEY}")
         prompt = f"Du bist ein Krypto-Trading-Assistent. Beantworte: {question}"
         payload = {"contents": [{"parts": [{"text": prompt}]}]}
         async with aiohttp.ClientSession() as session:
@@ -1887,6 +1929,9 @@ async def start_webhook():
 
         symbol = body.get("symbol", "")
         action = body.get("action", "")
+        # Fix #13: validate symbol before processing
+        if symbol not in CFG["symbols"] and symbol not in symbols_info:
+            return web.Response(text="Unknown symbol", status=400)
         log.info("Webhook: %s %s", action, symbol)
 
         if action == "close" and symbol in active_trades:
