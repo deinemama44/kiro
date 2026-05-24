@@ -1,0 +1,4 @@
+# OHLCV CSVs are 12MB - reproducible via fetch_data.py
+data/
+*.pkl
+__pycache__/
