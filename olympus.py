@@ -166,13 +166,26 @@ correlation_matrix: Dict[str, Dict[str, float]] = {}
 ml_model = None
 ml_win_rate = 0.5
 equity_history: List[Tuple[float, float]] = []
-slippage_log: List[Dict] = []
+slippage_log: deque = deque(maxlen=1000)
 active_trades: Dict[str, Dict] = {}
 grid_levels: Dict[str, List[Dict]] = {}
 shutdown_event = None
 last_health_ping = 0.0
 last_closed_at: Dict[str, float] = {}
+mtf_cache: Dict[str, Tuple[float, Any]] = {}
 
+
+# Build retry-safe exception tuple for network errors
+_NETWORK_EXCEPTIONS = (IOError, OSError, ConnectionError, TimeoutError)
+try:
+    import ccxt.async_support as _ccxt_check
+    _NETWORK_EXCEPTIONS = _NETWORK_EXCEPTIONS + (
+        _ccxt_check.NetworkError,
+        _ccxt_check.RequestTimeout,
+        _ccxt_check.ExchangeNotAvailable,
+    )
+except (ImportError, AttributeError):
+    pass
 
 # ===========================================================================
 # HELPERS (Bug #19 fix: sf logs unexpected, Bug #20 fix: retry specific exc)
@@ -447,7 +460,7 @@ async def close_exchange():
             pass
 
 
-@retry(max_attempts=3, delay=2.0, exceptions=(Exception,))
+@retry(max_attempts=3, delay=2.0, exceptions=_NETWORK_EXCEPTIONS)
 async def fetch_ohlcv(symbol: str, timeframe: str = "5m", limit: int = 100):
     """Fetch candles with cache (Bug #10, #11: longer TTL, batched)."""
     cache_key = f"{symbol}_{timeframe}"
@@ -736,6 +749,12 @@ def detect_rsi_divergence(closes, period=14) -> str:
 
 async def mtf_score(symbol: str) -> Tuple[float, str]:
     """Score signal confluence across timeframes."""
+    cache_key = f"mtf_{symbol}"
+    now = time.time()
+    if cache_key in mtf_cache:
+        ct, cached_result = mtf_cache[cache_key]
+        if now - ct < 60:
+            return cached_result
     bull, bear = 0.0, 0.0
     for tf in CFG["timeframes"]:
         candles = await fetch_ohlcv(symbol, tf, 100)
@@ -759,10 +778,13 @@ async def mtf_score(symbol: str) -> Tuple[float, str]:
         elif rsi > 65:
             bear += 0.5
     if bull >= CFG["mtf_min_score"] and bull > bear:
-        return bull, "long"
-    if bear >= CFG["mtf_min_score"] and bear > bull:
-        return bear, "short"
-    return 0.0, "none"
+        result = (bull, "long")
+    elif bear >= CFG["mtf_min_score"] and bear > bull:
+        result = (bear, "short")
+    else:
+        result = (0.0, "none")
+    mtf_cache[cache_key] = (now, result)
+    return result
 
 
 # ===========================================================================
@@ -1487,6 +1509,8 @@ async def scan_signals():
         if is_correlated_blocked(symbol):
             continue
 
+        await asyncio.sleep(0.1)
+
         try:
             candles = await fetch_ohlcv(symbol, "5m", 200)
         except Exception:
@@ -1903,7 +1927,8 @@ async def start_dashboard():
     await runner.setup()
     site = web.TCPSite(runner, CFG["dash_host"], CFG["dash_port"])
     await site.start()
-    log.info("Dashboard: http://%s:%d/?token=%s", CFG["dash_host"], CFG["dash_port"], DASH_TOKEN)
+    masked_token = DASH_TOKEN[:4] + "***" if len(DASH_TOKEN) > 4 else "***"
+    log.info("Dashboard: http://%s:%d/?token=%s", CFG["dash_host"], CFG["dash_port"], masked_token)
     return runner
 
 
