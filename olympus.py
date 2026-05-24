@@ -400,6 +400,15 @@ async def db_win_rate(lookback=100) -> float:
     return wins / len(rows)
 
 
+async def db_trade_count() -> int:
+    """Return total number of closed trades in DB."""
+    if not db:
+        return 0
+    async with db.execute("SELECT COUNT(*) FROM trades WHERE status='closed'") as cur:
+        row = await cur.fetchone()
+    return int(row[0]) if row else 0
+
+
 # ===========================================================================
 # EXCHANGE LAYER (Bug #10, #11, #12 fixes)
 # ===========================================================================
@@ -540,6 +549,8 @@ async def place_order(symbol, side, amount, order_type="market", price=None, par
         return None
     try:
         params = params or {}
+        if "holdSide" not in params:
+            params["holdSide"] = "net"
         order = await exchange.create_order(symbol, order_type, side, amount, price, params)
         return order
     except Exception as e:
@@ -885,8 +896,20 @@ async def train_ml():
             if not future_window:
                 continue
             future_high = max(c[2] for c in future_window)
+            future_low = min(c[3] for c in future_window)
             current = candles[i][4]
-            label = 1 if (future_high - current) / current > 0.003 else 0
+            long_move = (future_high - current) / current
+            short_move = (current - future_low) / current
+            is_long = long_move > 0.003
+            is_short = short_move > 0.003
+            if is_long and is_short:
+                label = 1 if long_move >= short_move else 2
+            elif is_long:
+                label = 1
+            elif is_short:
+                label = 2
+            else:
+                label = 0
             X_all.append(features)
             y_all.append(label)
     if len(X_all) < CFG["ml_min_samples"]:
@@ -912,7 +935,25 @@ def ml_predict(features) -> Tuple[float, float]:
         return 0.5, 0.5
     try:
         proba = ml_model.predict_proba([features])[0]
-        return float(proba[1]), float(max(proba))
+        classes = list(ml_model.classes_)
+        long_prob = float(proba[classes.index(1)]) if 1 in classes else 0.0
+        short_prob = float(proba[classes.index(2)]) if 2 in classes else 0.0
+        conf = max(long_prob, short_prob)
+        return conf, conf
+    except Exception:
+        return 0.5, 0.5
+
+
+def ml_predict_directional(features) -> Tuple[float, float]:
+    """Return (long_probability, short_probability) from 3-class model."""
+    if ml_model is None or not features or len(features) != 10:
+        return 0.5, 0.5
+    try:
+        proba = ml_model.predict_proba([features])[0]
+        classes = list(ml_model.classes_)
+        long_prob = float(proba[classes.index(1)]) if 1 in classes else 0.0
+        short_prob = float(proba[classes.index(2)]) if 2 in classes else 0.0
+        return long_prob, short_prob
     except Exception:
         return 0.5, 0.5
 
@@ -1064,6 +1105,9 @@ async def kelly_size(confidence: float, equity: float) -> float:
         kelly = 0.01
     else:
         kelly = min(kelly, 0.25)
+    # Scale down kelly if insufficient trade history
+    trade_count = await db_trade_count()
+    kelly *= min(1.0, trade_count / 30)
     size_pct = kelly * confidence * CFG["risk_per_trade"] / 0.02
     size_pct *= session_size_mult()
     if drawdown_recovery_remaining > 0:
@@ -1474,7 +1518,8 @@ async def scan_signals():
 
         # ML check
         features = build_features(candles)
-        ml_prob, ml_conf = ml_predict(features)
+        ml_long, ml_short = ml_predict_directional(features)
+        ml_conf = ml_long if best_signal["side"] == "buy" else ml_short
         if ml_conf < CFG["ml_confidence_threshold"]:
             continue
         best_signal["confidence"] = (best_signal["confidence"] + ml_conf) / 2
@@ -1952,6 +1997,53 @@ async def check_daily_reset():
 
 
 # ===========================================================================
+# POSITION SYNC ON RESTART
+# ===========================================================================
+
+
+async def sync_active_trades():
+    """Re-sync active_trades from exchange positions after restart."""
+    positions = await fetch_positions_once()
+    if not positions:
+        return
+    for pos in positions:
+        symbol = pos.get("symbol", "")
+        contracts = float(pos.get("contracts", 0))
+        if contracts <= 0 or symbol in active_trades:
+            continue
+        entry = float(pos.get("entryPrice", 0) or 0)
+        side_raw = pos.get("side", "long")
+        side = "buy" if side_raw == "long" else "sell"
+        # Fetch candles to calculate ATR for SL defaults
+        try:
+            candles = await fetch_ohlcv(symbol, "5m", 50)
+        except Exception:
+            candles = None
+        if candles and len(candles) >= 15:
+            highs = [c[2] for c in candles]
+            lows = [c[3] for c in candles]
+            closes = [c[4] for c in candles]
+            atr = calc_atr(highs, lows, closes)
+        else:
+            atr = entry * 0.01  # fallback 1%
+        mult = 1 if side == "buy" else -1
+        sl_price = entry - 2 * atr * mult
+        active_trades[symbol] = {
+            "id": None, "side": side, "entry": entry,
+            "weighted_entry": entry, "size": contracts,
+            "sl": sl_price, "sl_dist_original": 2 * atr,
+            "tp1": entry + 2 * atr * CFG["tp1_r"] * mult,
+            "tp2": entry + 4 * atr * mult, "trail_active": False, "trail_price": None,
+            "strategy": "restored", "confidence": 0.5, "atr": atr,
+            "leverage": int(pos.get("leverage", CFG["leverage_min"]) or CFG["leverage_min"]),
+            "opened_at": time.time(),
+            "tp1_hit": False, "pyramided": False,
+        }
+        log.info("RESTORED %s %s %s @ %s | SL=%s", side.upper(), symbol,
+                 contracts, sf(entry), sf(sl_price))
+
+
+# ===========================================================================
 # MAIN LOOP
 # ===========================================================================
 
@@ -1971,6 +2063,7 @@ async def main_loop():
         peak_equity = float(saved_peak)
 
     await warmup_ml()
+    await sync_active_trades()
     await update_correlations()
 
     dash_runner = await start_dashboard()
