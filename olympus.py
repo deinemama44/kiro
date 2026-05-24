@@ -5,8 +5,35 @@ Single-file implementation. Python 3.9+ compatible.
 All 22 bug fixes applied, all 15 new features implemented.
 """
 
+# ===========================================================================
+# CHANGELOG - Recent Improvements (what was done and why)
+# ===========================================================================
+# 1.  [CRITICAL] Bitget Error 40774 Fix: Added holdSide="net" to all orders
+#     for one-way position mode compatibility.
+# 2.  [CRITICAL] ML Label Bias Fix: Changed from long-only to 3-class
+#     (long/short/neutral) training so short signals are also learned.
+# 3.  [CRITICAL] Position Re-Sync: On restart, open positions from exchange
+#     are loaded into active_trades to prevent orphaned position management.
+# 4.  [CRITICAL] Kelly Formula Guard: Scales kelly sizing by trade history
+#     count (min 10% floor) to prevent extreme bets with insufficient data.
+# 5.  [IMPORTANT] Retry Specificity: fetch_ohlcv only retries network errors,
+#     not auth/insufficient funds/invalid order errors.
+# 6.  [IMPORTANT] Rate Limiting: Added 60s MTF cache + 100ms sleep between
+#     symbol scans to reduce API call bursts (72+/cycle -> staggered).
+# 7.  [IMPORTANT] Token Masking: Dashboard URL no longer logs full auth token.
+# 8.  [IMPORTANT] Bounded slippage_log: Changed to deque(maxlen=1000) to
+#     prevent unbounded memory growth.
+# 9.  [NICE] equity_history deque: Replaced List+pop(0) O(n) with
+#     deque(maxlen=200).
+# 10. [NICE] Maintenance Detection: Recognizes Bitget maintenance errors,
+#     pauses trading for 5min without closing positions.
+# 11. [NICE] Grid Cleanup: Stale grid orders (>24h) are automatically
+#     cancelled.
+# ===========================================================================
+
 import os
 import sys
+import re
 import json
 import time
 import signal
@@ -954,20 +981,6 @@ async def train_ml():
         log.error("ML training failed: %s", e)
 
 
-def ml_predict(features) -> Tuple[float, float]:
-    if ml_model is None or not features or len(features) != 10:
-        return 0.5, 0.5
-    try:
-        proba = ml_model.predict_proba([features])[0]
-        classes = list(ml_model.classes_)
-        long_prob = float(proba[classes.index(1)]) if 1 in classes else 0.0
-        short_prob = float(proba[classes.index(2)]) if 2 in classes else 0.0
-        conf = max(long_prob, short_prob)
-        return conf, conf
-    except Exception:
-        return 0.5, 0.5
-
-
 def ml_predict_directional(features) -> Tuple[float, float]:
     """Return (long_probability, short_probability) from 3-class model."""
     if ml_model is None or not features or len(features) != 10:
@@ -975,8 +988,8 @@ def ml_predict_directional(features) -> Tuple[float, float]:
     try:
         proba = ml_model.predict_proba([features])[0]
         classes = list(ml_model.classes_)
-        long_prob = float(proba[classes.index(1)]) if 1 in classes else 0.0
-        short_prob = float(proba[classes.index(2)]) if 2 in classes else 0.0
+        long_prob = float(proba[classes.index(1)]) if 1 in classes else 0.5
+        short_prob = float(proba[classes.index(2)]) if 2 in classes else 0.5
         return long_prob, short_prob
     except Exception:
         return 0.5, 0.5
@@ -1129,9 +1142,9 @@ async def kelly_size(confidence: float, equity: float) -> float:
         kelly = 0.01
     else:
         kelly = min(kelly, 0.25)
-    # Scale down kelly if insufficient trade history
+    # Scale down kelly if insufficient trade history (floor at 10% to avoid deadlock)
     trade_count = await db_trade_count()
-    kelly *= min(1.0, trade_count / 30)
+    kelly *= max(0.1, min(1.0, trade_count / 30))
     size_pct = kelly * confidence * CFG["risk_per_trade"] / 0.02
     size_pct *= session_size_mult()
     if drawdown_recovery_remaining > 0:
@@ -1684,8 +1697,8 @@ def is_maintenance_error(exc) -> bool:
     for indicator in maintenance_indicators:
         if indicator in msg:
             return True
-    # Check for common HTTP 503
-    if "503" in str(exc):
+    # Check for common HTTP 503 (word boundary to avoid matching codes like 50301)
+    if re.search(r'\b503\b', str(exc)):
         return True
     return False
 
