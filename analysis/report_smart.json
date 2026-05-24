@@ -1,0 +1,35 @@
+{
+  "version": "smart",
+  "final_equity": 978.1928450775301,
+  "total_return_pct": -2.1807154922469874,
+  "annualized_return_pct": -12.764788566864649,
+  "sharpe": -2.451635884257787,
+  "sortino": -0.21905766424724157,
+  "max_drawdown_pct": 3.003545516154543,
+  "n_trades": 3,
+  "win_rate_pct": 33.33333333333333,
+  "avg_win_usd": 8.228300239075582,
+  "avg_loss_usd": -12.447623757497015,
+  "profit_factor": 0.33051690826210106,
+  "avg_duration_min": 51.666666666666664,
+  "avg_r_multiple": -0.010545241948049991,
+  "by_strategy": {
+    "trend": {
+      "n": 2,
+      "win_rate": 0.0,
+      "total_pnl": -24.89524751499403
+    },
+    "breakout": {
+      "n": 1,
+      "win_rate": 100.0,
+      "total_pnl": 8.228300239075582
+    }
+  },
+  "by_reason": {
+    "stoploss": 2,
+    "tp2": 1
+  },
+  "paused": false,
+  "max_consec_losses": "1",
+  "ending_drawdown_pct": 2.1807154922469865
+}

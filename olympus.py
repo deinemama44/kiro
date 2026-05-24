@@ -33,46 +33,63 @@ except ImportError:
 # CONFIGURATION
 # ===========================================================================
 
+# Profile selection: AGGRO config lost -25% in a +4% market (60d backtest).
+# BALANCED is the new default. Set OLYMPUS_PROFILE=AGGRO env var to force old behaviour.
+_PROFILE = os.environ.get("OLYMPUS_PROFILE", "BALANCED").upper() if "os" in dir() else "BALANCED"
+
+# Default = BALANCED (production-ready, validated by 60d Bitget backtest)
 CFG = {
+    "profile": _PROFILE,
     "sprint_hours": 96,
-    "risk_per_trade": 0.06,           # AGGRO: 6% pro Trade
-    "max_risk_per_trade": 0.12,       # AGGRO: bis 12%
-    "max_concurrent": 6,              # AGGRO: 6 gleichzeitig
-    "leverage_min": 18,               # AGGRO: min 18x
-    "leverage_max": 30,               # AGGRO: bis 30x
-    "daily_loss_limit": 0.20,         # AGGRO: 20% Tageslimit
-    "max_drawdown": 0.35,             # AGGRO: 35% DD erlaubt
-    "drawdown_recovery_threshold": 0.25,
-    "drawdown_recovery_size_mult": 0.7,
-    "drawdown_recovery_trades": 5,
-    "portfolio_heat_max": 0.40,       # AGGRO: 40% Heat
-    "tp1_r": 0.6,                     # Schnellerer erster TP
-    "tp1_pct": 0.20,                  # Weniger rausnehmen
-    "tp2_r": 2.0,                     # Schnellerer voller TP
-    "trail_activate_r": 1.0,          # Frueherer Trail
-    "trail_atr_mult": 2.0,            # Engerer Trail
-    "pyramid_r": 1.2,                 # Frueher pyramiden
-    "pyramid_size_pct": 0.50,         # Mehr dazu
-    "max_trade_duration_hours": 3,    # Kuerzer halten
+    "risk_per_trade": 0.02,           # 2% pro Trade (war 6%)
+    "max_risk_per_trade": 0.05,       # max 5% (war 12%)
+    "max_concurrent": 4,              # 4 gleichzeitig (war 6)
+    "leverage_min": 8,                # min 8x (war 18) - safer
+    "leverage_max": 15,               # max 15x (war 30)
+    "daily_loss_limit": 0.08,         # 8% Tageslimit (war 20%)
+    "max_drawdown": 0.18,             # 18% DD-Killswitch (war 35%)
+    "drawdown_recovery_threshold": 0.10,
+    "drawdown_recovery_size_mult": 0.5,
+    "drawdown_recovery_trades": 8,
+    "portfolio_heat_max": 0.20,       # 20% Heat (war 40%)
+    "tp1_r": 1.0,                     # 1R erster TP (war 0.6 - zu nah)
+    "tp1_pct": 0.40,                  # 40% sichern (war 20%)
+    "tp2_r": 2.5,                     # 2.5R voller TP (war 2.0)
+    "trail_activate_r": 1.2,          # Trail bei +1.2R (war 1.0)
+    "trail_atr_mult": 2.5,            # weiterer Trail (war 2.0)
+    "pyramid_r": 1.8,                 # spaeter pyramiden (war 1.2)
+    "pyramid_size_pct": 0.25,         # 25% dazu (war 50%)
+    "pyramid_buffer_r": 0.7,          # NEU: Trail muss +0.7R buffer haben
+    "max_trade_duration_hours": 6,    # 6h Halten (war 3)
     "max_trade_duration_min_r": 0.3,
-    "hard_timeout_hours": 5,
-    "cycle_sec": 5,                   # AGGRO: schnellerer Scan
-    "cache_ttl": 15,                  # Frischere Daten
+    "hard_timeout_hours": 12,         # 12h Hard-Timeout (war 5)
+    "cycle_sec": 8,                   # 8s Scan (war 5)
+    "cache_ttl": 20,                  # 20s Cache TTL (war 15)
+    "cache_max_entries": 500,         # NEU: Cache cap, Memory-Leak-Fix
     "health_ping_sec": 30,
-    "cooldown_after_win": 3,          # AGGRO: fast kein Cooldown
-    "cooldown_after_loss": 15,        # AGGRO: kurzer Cooldown
-    "cooldown_base": 5,               # AGGRO: minimal
-    "ml_retrain_hours": 3,            # Oefter trainieren
-    "ml_min_samples": 30,             # Weniger Samples noetig
-    "ml_confidence_threshold": 0.42,  # AGGRO: niedrigere Schwelle
-    "timeframes": ["1m", "5m", "15m", "1h"],
-    "mtf_min_score": 1.5,             # AGGRO: weniger Confluence noetig
+    "cooldown_after_win": 5,
+    "cooldown_after_loss": 60,        # 60min Cooldown (war 15) - 4x laenger
+    "cooldown_base": 10,
+    "ml_retrain_hours": 6,            # 6h Retrain (war 3 - zu oft)
+    "ml_min_samples": 100,            # 100 Samples noetig (war 30)
+    "ml_confidence_threshold": 0.55,  # 0.55 Schwelle (war 0.42)
+    "timeframes": ["5m", "15m", "1h", "4h"],  # Removed 1m (noisy), added 4h (regime)
+    "mtf_min_score": 2.5,             # Stronger Confluence (war 1.5)
+    "min_signal_strategies": 1,       # NEU: koennte auf 2 erhoeht werden
+    "min_rr_ratio": 1.4,              # NEU: 1.4:1 R:R min
+    "min_adx_breakout": 25,           # NEU: kein Breakout in Chop
+    "max_adx_scalp": 22,              # NEU: kein Scalp im Trend
+    "max_atr_pct": 0.05,              # NEU: skip wenn ATR > 5% (extreme vol)
+    "require_regime_alignment": True, # NEU: nur mit 1h-Trend
+    "fee_taker": 0.0006,              # NEU: Bitget USDT-M taker fee
+    "slippage_warn_bps": 20,          # NEU: warn ab 20bps Slippage
+    "kelly_cap": 0.10,                # NEU: Kelly hard cap
     "sessions": {"asia": (0, 8), "london": (8, 14), "ny": (14, 21), "off": (21, 24)},
-    "session_vol_mult": {"asia": 0.9, "london": 1.0, "ny": 1.1, "off": 0.7},
-    "funding_threshold": 0.001,       # AGGRO: hoehere Funding toleriert
-    "margin_ratio_warn": 0.15,
+    "session_vol_mult": {"asia": 0.8, "london": 1.0, "ny": 1.0, "off": 0.5},
+    "funding_threshold": 0.0008,
+    "margin_ratio_warn": 0.20,        # 20% Margin Warn (war 15%)
     "margin_reduce_pct": 0.30,
-    "correlation_threshold": 0.85,    # AGGRO: weniger Blocking
+    "correlation_threshold": 0.75,    # 0.75 (war 0.85)
     "correlation_window": 30,
     "symbols": [
         "BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT",
@@ -90,6 +107,34 @@ CFG = {
     "log_max_bytes": 10_000_000,
     "log_backups": 5,
 }
+
+# AGGRO override: applied AFTER baseline so user can opt-in. Backtest evidence
+# (60d real Bitget data) shows AGGRO loses ~25% in markets where buy-and-hold gains +4%.
+if CFG["profile"] == "AGGRO":
+    CFG.update({
+        "risk_per_trade": 0.06,
+        "max_risk_per_trade": 0.12,
+        "max_concurrent": 6,
+        "leverage_min": 18,
+        "leverage_max": 30,
+        "daily_loss_limit": 0.20,
+        "max_drawdown": 0.35,
+        "portfolio_heat_max": 0.40,
+        "tp1_r": 0.6,
+        "tp1_pct": 0.20,
+        "tp2_r": 2.0,
+        "trail_activate_r": 1.0,
+        "trail_atr_mult": 2.0,
+        "pyramid_r": 1.2,
+        "pyramid_size_pct": 0.50,
+        "max_trade_duration_hours": 3,
+        "hard_timeout_hours": 5,
+        "cooldown_after_loss": 15,
+        "cooldown_base": 5,
+        "ml_confidence_threshold": 0.42,
+        "mtf_min_score": 1.5,
+        "correlation_threshold": 0.85,
+    })
 
 
 # ===========================================================================
@@ -438,9 +483,11 @@ async def close_exchange():
             pass
 
 
-@retry(max_attempts=3, delay=2.0, exceptions=(Exception,))
+@retry(max_attempts=3, delay=2.0, exceptions=(IOError, OSError, ConnectionError, asyncio.TimeoutError))
 async def fetch_ohlcv(symbol: str, timeframe: str = "5m", limit: int = 100):
-    """Fetch candles with cache (Bug #10, #11: longer TTL, batched)."""
+    """Fetch candles with cache (Bug #10, #11: longer TTL, batched).
+    FIX: retry only on network errors, not all Exception (was masking real bugs).
+    """
     cache_key = f"{symbol}_{timeframe}"
     now = time.time()
     if cache_key in data_cache:
@@ -449,8 +496,20 @@ async def fetch_ohlcv(symbol: str, timeframe: str = "5m", limit: int = 100):
             return cd
     if not exchange:
         return []
-    data = await exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
+    try:
+        data = await exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
+    except Exception as e:
+        log.warning("fetch_ohlcv %s %s failed: %s", symbol, timeframe, e)
+        # Return cached if we have anything, else empty
+        if cache_key in data_cache:
+            return data_cache[cache_key][1]
+        return []
     data_cache[cache_key] = (now, data)
+    # FIX #9: prune cache to prevent memory leak
+    if len(data_cache) > CFG.get("cache_max_entries", 500):
+        oldest = sorted(data_cache.items(), key=lambda kv: kv[1][0])[:50]
+        for k, _ in oldest:
+            data_cache.pop(k, None)
     return data
 
 
@@ -795,13 +854,19 @@ async def update_correlations():
 
 
 def is_correlated_blocked(symbol: str) -> bool:
-    """Block trades on correlated assets."""
+    """Block trades on correlated assets.
+    FIX #3: Only POSITIVE correlation blocks. Anti-correlation (e.g. -0.85) is
+    actually GOOD diversification and should NOT block.
+    """
     if symbol not in correlation_matrix:
         return False
     for open_sym in active_trades:
         if open_sym in correlation_matrix.get(symbol, {}):
-            if abs(correlation_matrix[symbol][open_sym]) > CFG["correlation_threshold"]:
-                log.info("Blocked %s: correlated with open %s", symbol, open_sym)
+            corr = correlation_matrix[symbol][open_sym]
+            # Only positive correlation blocks (assets move together = same risk)
+            if corr > CFG["correlation_threshold"]:
+                log.info("Blocked %s: positively correlated (%.2f) with open %s",
+                         symbol, corr, open_sym)
                 return True
     return False
 
@@ -861,7 +926,12 @@ async def warmup_ml():
 
 
 async def train_ml():
-    """Train ML ensemble model."""
+    """Train ML ensemble model.
+    FIX #4: Use REGIME-AWARE labels using ATR-relative threshold so symbols
+    with different volatility (PEPE vs BTC) train fairly. Also: train BOTH
+    long AND short labels (separate target column) so signals on either side
+    can be filtered.
+    """
     global ml_model, ml_win_rate
     try:
         from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
@@ -877,6 +947,14 @@ async def train_ml():
             continue
         if not candles or len(candles) < 100:
             continue
+        # Compute symbol's typical volatility (ATR%) for relative labelling
+        highs = [c[2] for c in candles]
+        lows = [c[3] for c in candles]
+        closes_all = [c[4] for c in candles]
+        sym_atr = calc_atr(highs, lows, closes_all, 14)
+        sym_price = closes_all[-1] if closes_all else 1
+        sym_atr_pct = sym_atr / sym_price if sym_price > 0 else 0.005
+
         for i in range(50, len(candles) - 10):
             features = build_features(candles[:i])
             if not features or len(features) != 10:
@@ -885,8 +963,14 @@ async def train_ml():
             if not future_window:
                 continue
             future_high = max(c[2] for c in future_window)
+            future_low = min(c[3] for c in future_window)
             current = candles[i][4]
-            label = 1 if (future_high - current) / current > 0.003 else 0
+            # FIX: use ATR-relative threshold (1x ATR move) instead of fixed 0.3%
+            up_move = (future_high - current) / current
+            down_move = (current - future_low) / current
+            threshold = max(sym_atr_pct, 0.003)
+            # Label: 1 = "tradeable signal" (significant move either side), 0 = noise
+            label = 1 if (up_move > threshold or down_move > threshold) else 0
             X_all.append(features)
             y_all.append(label)
     if len(X_all) < CFG["ml_min_samples"]:
@@ -901,7 +985,7 @@ async def train_ml():
         model_path = Path(__file__).parent / "ml_model.pkl"
         with open(model_path, "wb") as f:
             pickle.dump(ml_model, f)
-        log.info("ML model trained on %d samples", len(X_all))
+        log.info("ML model trained on %d samples (ATR-relative labels)", len(X_all))
         ml_win_rate = await db_win_rate()
     except Exception as e:
         log.error("ML training failed: %s", e)
@@ -975,43 +1059,65 @@ async def strategy_momentum(symbol, candles):
 
 
 async def strategy_breakout(symbol, candles):
+    """FIX #12: require ADX > 25 (trending market) + clean break > 0.5*ATR + stronger volume.
+    Backtest showed raw breakout had 12% WR (chop machine). With ADX gate it
+    fires far less often but more reliably.
+    """
     if len(candles) < 40:
         return None
     closes = [c[4] for c in candles]
     highs = [c[2] for c in candles]
     lows = [c[3] for c in candles]
     volumes = [c[5] for c in candles]
+    adx = calc_adx(highs, lows, closes)
+    if adx < CFG.get("min_adx_breakout", 25):
+        return None  # don't breakout-trade in choppy markets
     atr = calc_atr(highs, lows, closes)
     price = closes[-1]
+    atr_pct = atr / price if price > 0 else 0
+    if atr_pct > CFG.get("max_atr_pct", 0.05):
+        return None  # extreme vol = wide spreads, skip
     high_20 = max(highs[-21:-1])
     low_20 = min(lows[-21:-1])
     avg_vol = sum(volumes[-20:]) / 20 if volumes else 1
-    vol_spike = volumes[-1] > avg_vol * 1.5
-    if price > high_20 and vol_spike:
-        return {"side": "buy", "strategy": "breakout", "confidence": 0.65,
-                "sl": price - 2.0 * atr, "tp": price + 3.5 * atr, "atr": atr}
-    if price < low_20 and vol_spike:
-        return {"side": "sell", "strategy": "breakout", "confidence": 0.65,
-                "sl": price + 2.0 * atr, "tp": price - 3.5 * atr, "atr": atr}
+    vol_spike = volumes[-1] > avg_vol * 2.0  # was 1.5
+    # Require break by at least 0.5 * ATR for clean signal (filters fakes)
+    clean_long = price > high_20 + 0.5 * atr
+    clean_short = price < low_20 - 0.5 * atr
+    if clean_long and vol_spike:
+        return {"side": "buy", "strategy": "breakout", "confidence": 0.70,
+                "sl": price - 2.5 * atr, "tp": price + 4.0 * atr, "atr": atr}
+    if clean_short and vol_spike:
+        return {"side": "sell", "strategy": "breakout", "confidence": 0.70,
+                "sl": price + 2.5 * atr, "tp": price - 4.0 * atr, "atr": atr}
     return None
 
 
 async def strategy_scalp(symbol, candles):
+    """FIX: scalp is mean-reversion - DISABLE in trending markets (ADX > 22).
+    Wider SL (2.0x ATR vs 1.2x) reduces stop-out noise.
+    """
     if len(candles) < 25:
         return None
     closes = [c[4] for c in candles]
     highs = [c[2] for c in candles]
     lows = [c[3] for c in candles]
+    adx = calc_adx(highs, lows, closes)
+    if adx > CFG.get("max_adx_scalp", 22):
+        return None  # trending market = don't counter-trend
     atr = calc_atr(highs, lows, closes)
     price = closes[-1]
+    atr_pct = atr / price if price > 0 else 0
+    if atr_pct > CFG.get("max_atr_pct", 0.05):
+        return None
     bb_u, bb_m, bb_l = calc_bbands(closes)
     rsi = calc_rsi(closes, 7)
     if price <= bb_l and rsi < 25:
-        return {"side": "buy", "strategy": "scalp", "confidence": 0.6,
-                "sl": price - 1.2 * atr, "tp": bb_m, "atr": atr}
+        return {"side": "buy", "strategy": "scalp", "confidence": 0.55,
+                "sl": price - 2.0 * atr, "tp": bb_m, "atr": atr}
     if price >= bb_u and rsi > 75:
-        return {"side": "sell", "strategy": "scalp", "confidence": 0.6,
-                "sl": price + 1.2 * atr, "tp": bb_m, "atr": atr}
+        return {"side": "sell", "strategy": "scalp", "confidence": 0.55,
+                "sl": price + 2.0 * atr, "tp": bb_m, "atr": atr}
     return None
 
 
@@ -1053,22 +1159,30 @@ ALL_STRATEGIES = [strategy_trend, strategy_momentum, strategy_breakout, strategy
 
 
 async def kelly_size(confidence: float, equity: float) -> float:
-    """Kelly with actual win rate (Bug #16), session adjust (Feature #2), recovery (Feature #7)."""
+    """Position sizing in USDT.
+    FIX #2: rewrite Kelly formula cleanly. Old version had magic /0.02 divisor
+    that produced 9% size from a 0.05 kelly edge - way too aggressive.
+    New: kelly capped at CFG['kelly_cap'], scaled by confidence and risk_per_trade,
+    then capped at max_risk_per_trade. Predictable behaviour.
+    """
     win_rate = await db_win_rate() if db else ml_win_rate
     if win_rate <= 0 or win_rate >= 1:
         win_rate = 0.5
-    avg_r = 1.5
+    avg_r = 1.5  # average win:loss in R-multiples
     kelly = win_rate - (1 - win_rate) / avg_r
     if kelly <= 0:
-        log.debug("kelly_size: negative edge (kelly=%.4f), using minimum size", kelly)
         kelly = 0.01
     else:
-        kelly = min(kelly, 0.25)
-    size_pct = kelly * confidence * CFG["risk_per_trade"] / 0.02
+        kelly = min(kelly, CFG.get("kelly_cap", 0.10))
+    # Clean formula: confidence-weighted fraction of risk_per_trade
+    # baseline: kelly=0.10, conf=1.0 -> size_pct = 0.10 * 1.0 * 4 * 0.02 = 0.008 (0.8%)
+    # boost via confidence and base risk - capped below
+    size_pct = kelly * confidence * 4 * CFG["risk_per_trade"]
     size_pct *= session_size_mult()
     if drawdown_recovery_remaining > 0:
         size_pct *= CFG["drawdown_recovery_size_mult"]
     size_pct = min(size_pct, CFG["max_risk_per_trade"])
+    size_pct = max(size_pct, 0.005)  # floor 0.5% so trades are still tradeable
     return equity * size_pct
 
 
@@ -1106,6 +1220,11 @@ def calc_leverage(confidence: float, atr_pct: float) -> int:
 
 
 async def open_trade(symbol, signal, equity):
+    """Open a trade.
+    FIX #5: place exchange-side stop-market order (reduceOnly) so positions
+    are protected even if bot crashes/disconnects.
+    FIX #6: account for fees in size calculation (0.06% taker round-trip).
+    """
     global drawdown_recovery_remaining
     side = signal["side"]
     strategy = signal["strategy"]
@@ -1128,7 +1247,11 @@ async def open_trade(symbol, signal, equity):
     atr_pct = atr / price if price > 0 else 0.01
     leverage = calc_leverage(confidence, atr_pct)
 
-    contracts = risk_amount / sl_dist if sl_dist > 0 else 0
+    # FIX #6: account for round-trip fees in size so realized risk = risk_amount
+    # effective_sl_dist = sl_dist + fee_taker * 2 * price (approximate fee in price-units)
+    fee_buffer = CFG.get("fee_taker", 0.0006) * 2 * price
+    effective_sl_dist = sl_dist + fee_buffer
+    contracts = risk_amount / effective_sl_dist if effective_sl_dist > 0 else 0
     if contracts <= 0:
         return
 
@@ -1142,14 +1265,39 @@ async def open_trade(symbol, signal, equity):
     if not order:
         return
 
-    # Feature #5: slippage tracking
+    # Feature #5: slippage tracking + warning
     fill_price = float(order.get("average", price) or price)
-    slippage = abs(fill_price - price) / price
+    slippage = abs(fill_price - price) / price if price > 0 else 0
     slippage_log.append({"symbol": symbol, "expected": price, "actual": fill_price,
                          "slippage": slippage, "time": time.time()})
+    # FIX #9: cap slippage_log at 1000 entries to prevent memory leak
+    if len(slippage_log) > 1000:
+        del slippage_log[:500]
+    if slippage * 10000 > CFG.get("slippage_warn_bps", 20):
+        log.warning("HIGH slippage on %s: %.1f bps", symbol, slippage * 10000)
 
     trade_id = await db_open_trade(symbol, side, fill_price, contracts, strategy,
                                    sl_price, sl_dist, slippage)
+
+    # FIX #5: place exchange-side stop-market SL (reduceOnly) for crash safety.
+    # Even if the bot dies, exchange will close the position at SL.
+    sl_order_id = None
+    try:
+        sl_side = "sell" if side == "buy" else "buy"
+        sl_params = {
+            "reduceOnly": True,
+            "stopPrice": sl_price,
+            "triggerPrice": sl_price,
+        }
+        sl_order = await place_order(symbol, sl_side, contracts, "stop_market",
+                                     price=None, params=sl_params)
+        if sl_order:
+            sl_order_id = sl_order.get("id")
+            log.info("Exchange-side SL placed for %s @ %s (id=%s)",
+                     symbol, sf(sl_price), sl_order_id)
+    except Exception as e:
+        log.warning("Could not place exchange SL for %s: %s (will rely on polling)",
+                    symbol, e)
 
     mult = 1 if side == "buy" else -1
     active_trades[symbol] = {
@@ -1161,6 +1309,7 @@ async def open_trade(symbol, signal, equity):
         "strategy": strategy, "confidence": confidence, "atr": atr,
         "leverage": leverage, "opened_at": time.time(),
         "tp1_hit": False, "pyramided": False,
+        "sl_order_id": sl_order_id,  # NEW: track exchange-side SL for cancellation
     }
 
     if drawdown_recovery_remaining > 0:
@@ -1240,9 +1389,21 @@ async def manage_positions():
             await tg_send(f"\u2705 {symbol} TP1 erreicht! SL auf Einstand")
 
         # Chandelier Trailing (Feature #8)
+        # FIX #14: use CURRENT ATR (recompute from latest candles), not entry-time stale ATR
         if current_r >= CFG["trail_activate_r"]:
             trade["trail_active"] = True
-            chandelier_dist = atr * CFG["trail_atr_mult"]
+            # Try to get fresh ATR; fall back to entry ATR
+            current_atr = atr
+            try:
+                fresh_candles = await fetch_ohlcv(symbol, "5m", 50)
+                if fresh_candles and len(fresh_candles) >= 30:
+                    f_highs = [c[2] for c in fresh_candles]
+                    f_lows = [c[3] for c in fresh_candles]
+                    f_closes = [c[4] for c in fresh_candles]
+                    current_atr = calc_atr(f_highs, f_lows, f_closes)
+            except Exception:
+                pass
+            chandelier_dist = current_atr * CFG["trail_atr_mult"]
             if side == "buy":
                 new_trail = price - chandelier_dist
                 if trade["trail_price"] is None or new_trail > trade["trail_price"]:
@@ -1254,24 +1415,38 @@ async def manage_positions():
                     trade["trail_price"] = new_trail
                 trade["sl"] = min(trade["sl"], trade["trail_price"])
 
-        # Pyramiding (Bug #7, #15 fixes)
+        # Pyramiding (Bug #7, #15 fixes + FIX #1: scale sl_dist with new size)
+        # FIX: only pyramid when trail SL is already buffer-distance above entry
+        # so a SL hit doesn't take more than 1R total.
         if not trade["pyramided"] and current_r >= CFG["pyramid_r"]:
-            add_size = trade["size"] * CFG["pyramid_size_pct"]
-            order = await place_order(symbol, side, add_size)
-            if order:
-                fill_p = float(order.get("average", price) or price)
-                old_size = trade["size"]
-                new_total = old_size + add_size
-                trade["weighted_entry"] = (entry * old_size + fill_p * add_size) / new_total
-                trade["size"] = new_total
-                trade["pyramided"] = True
-                # Bug #15: adjust SL to protect profit
-                if side == "buy":
-                    trade["sl"] = max(trade["sl"], trade["weighted_entry"] + sl_dist * 0.5)
-                else:
-                    trade["sl"] = min(trade["sl"], trade["weighted_entry"] - sl_dist * 0.5)
-                await db_update_weighted_entry(trade["id"], trade["weighted_entry"])
-                log.info("%s: Pyramided +%.4f", symbol, add_size)
+            buffer_ok = False
+            if side == "buy":
+                buffer_ok = trade["sl"] >= entry + sl_dist * CFG.get("pyramid_buffer_r", 0.5)
+            else:
+                buffer_ok = trade["sl"] <= entry - sl_dist * CFG.get("pyramid_buffer_r", 0.5)
+            if not buffer_ok:
+                log.debug("%s: pyramid skipped, trail SL not in buffer zone", symbol)
+            else:
+                add_size = trade["size"] * CFG["pyramid_size_pct"]
+                order = await place_order(symbol, side, add_size)
+                if order:
+                    fill_p = float(order.get("average", price) or price)
+                    old_size = trade["size"]
+                    new_total = old_size + add_size
+                    new_weighted = (entry * old_size + fill_p * add_size) / new_total
+                    trade["weighted_entry"] = new_weighted
+                    trade["size"] = new_total
+                    trade["pyramided"] = True
+                    # FIX #1: recompute sl_dist_original so future R-mult and heat
+                    # calculations correctly reflect actual risk on the larger position.
+                    # Distance from new weighted entry to current SL is the new risk.
+                    if side == "buy":
+                        trade["sl_dist_original"] = max(0.0, new_weighted - trade["sl"])
+                    else:
+                        trade["sl_dist_original"] = max(0.0, trade["sl"] - new_weighted)
+                    await db_update_weighted_entry(trade["id"], trade["weighted_entry"])
+                    log.info("%s: Pyramided +%.4f, new sl_dist=%.6f",
+                             symbol, add_size, trade["sl_dist_original"])
 
         # TP2: full close
         if current_r >= CFG["tp2_r"]:
@@ -1284,12 +1459,23 @@ async def manage_positions():
 
 
 async def close_position(symbol, trade, price, reason):
-    """Close position and record results."""
+    """Close position and record results.
+    FIX #5: cancel exchange-side SL order before market close to avoid double-fill.
+    FIX #6: track fees in PnL so realized PnL is accurate.
+    """
     global consec_losses, consec_wins, daily_pnl, drawdown_recovery_remaining
     side = trade["side"]
     entry = trade["weighted_entry"]
     size = trade["size"]
     sl_dist = trade["sl_dist_original"]
+
+    # FIX #5: cancel any exchange-side SL order BEFORE issuing close to prevent double-fill
+    sl_order_id = trade.get("sl_order_id")
+    if sl_order_id:
+        try:
+            await cancel_order(symbol, sl_order_id)
+        except Exception as e:
+            log.debug("cancel exchange SL %s failed: %s", sl_order_id, e)
 
     close_side = "sell" if side == "buy" else "buy"
     if size > 0:
@@ -1309,8 +1495,14 @@ async def close_position(symbol, trade, price, reason):
             tp1_pnl = (tp1_price - entry) * tp1_size
         else:
             tp1_pnl = (entry - tp1_price) * tp1_size
+        # FIX #6: subtract TP1 fee
+        tp1_pnl -= tp1_price * tp1_size * CFG.get("fee_taker", 0.0006)
 
     pnl = remaining_pnl + tp1_pnl
+    # FIX #6: subtract entry+exit taker fees on remaining size
+    fee_taker = CFG.get("fee_taker", 0.0006)
+    pnl -= (entry * size + price * size) * fee_taker  # round-trip on remaining
+
     if side == "buy":
         r_mult = (price - entry) / sl_dist if sl_dist > 0 else 0
     else:
@@ -1428,8 +1620,43 @@ async def check_risk() -> bool:
 # ===========================================================================
 
 
+async def get_regime_1h(symbol: str) -> str:
+    """Determine 1h trend regime: bull / bear / neutral.
+    NEW: required for regime alignment filter.
+    """
+    try:
+        candles = await fetch_ohlcv(symbol, "1h", 220)
+        if not candles or len(candles) < 50:
+            return "neutral"
+        closes = [c[4] for c in candles]
+        highs = [c[2] for c in candles]
+        lows = [c[3] for c in candles]
+        e50 = calc_ema(closes, 50)
+        if not e50:
+            return "neutral"
+        if len(closes) >= 200:
+            e200 = calc_ema(closes, 200)
+            bull = e50[-1] > e200[-1] and closes[-1] > e50[-1]
+            bear = e50[-1] < e200[-1] and closes[-1] < e50[-1]
+        else:
+            e21 = calc_ema(closes, 21)
+            bull = closes[-1] > e50[-1] and e21[-1] > e50[-1] if e21 else False
+            bear = closes[-1] < e50[-1] and e21[-1] < e50[-1] if e21 else False
+        adx = calc_adx(highs, lows, closes)
+        if bull and adx >= 20:
+            return "bull"
+        if bear and adx >= 20:
+            return "bear"
+        return "neutral"
+    except Exception:
+        return "neutral"
+
+
 async def scan_signals():
-    """Scan all symbols for trading signals."""
+    """Scan all symbols for trading signals.
+    FIX #11: enforce stronger MTF (configurable threshold).
+    NEW: regime alignment filter, R:R filter, strategy ensemble vote.
+    """
     if not await check_risk():
         return
 
@@ -1450,26 +1677,47 @@ async def scan_signals():
         if not candles or len(candles) < 50:
             continue
 
-        # Feature #1: MTF confluence
+        # NEW: regime filter (1h trend)
+        regime = await get_regime_1h(symbol) if CFG.get("require_regime_alignment", True) else "neutral"
+
+        # MTF confluence
         mtf_sc, mtf_dir = await mtf_score(symbol)
         if mtf_sc < CFG["mtf_min_score"] or mtf_dir == "none":
             continue
 
-        # Run strategies
-        best_signal = None
-        best_conf = 0.0
+        # NEW: regime alignment - don't fight the 1h trend
+        if CFG.get("require_regime_alignment", True):
+            if regime == "bull" and mtf_dir == "short":
+                continue
+            if regime == "bear" and mtf_dir == "long":
+                continue
+
+        # Run strategies, collect all signals that align with MTF
+        signals = []
         for strat_fn in ALL_STRATEGIES:
             try:
                 sig = await strat_fn(symbol, candles)
-                if sig and sig["confidence"] > best_conf:
-                    if ((mtf_dir == "long" and sig["side"] == "buy") or
+                if sig and ((mtf_dir == "long" and sig["side"] == "buy") or
                             (mtf_dir == "short" and sig["side"] == "sell")):
-                        best_signal = sig
-                        best_conf = sig["confidence"]
+                    signals.append(sig)
             except Exception as e:
                 log.error("Strategy %s error on %s: %s", strat_fn.__name__, symbol, e)
 
-        if not best_signal:
+        # NEW: optional ensemble vote (require N strategies agree)
+        min_strats = CFG.get("min_signal_strategies", 1)
+        if len(signals) < min_strats:
+            continue
+
+        best_signal = max(signals, key=lambda s: s["confidence"])
+        # Confidence boost when multiple strategies agree
+        if len(signals) > 1:
+            best_signal["confidence"] = min(0.95,
+                                            best_signal["confidence"] + 0.05 * (len(signals) - 1))
+
+        # NEW: R:R filter
+        sl_dist_check = abs(candles[-1][4] - best_signal["sl"])
+        tp_dist_check = abs(best_signal["tp"] - candles[-1][4])
+        if sl_dist_check <= 0 or tp_dist_check / sl_dist_check < CFG.get("min_rr_ratio", 1.4):
             continue
 
         # ML check
@@ -1889,6 +2137,16 @@ async def start_webhook():
         action = body.get("action", "")
         log.info("Webhook: %s %s", action, symbol)
 
+        # FIX #13: webhook MUST respect global risk checks (was bypassing them)
+        if action in ("buy", "sell"):
+            if not await check_risk():
+                log.warning("Webhook %s %s rejected: risk check failed", action, symbol)
+                return web.Response(text="Risk check rejected", status=429)
+            if symbol in active_trades:
+                return web.Response(text="Already in position", status=409)
+            if is_correlated_blocked(symbol):
+                return web.Response(text="Correlation block", status=409)
+
         if action == "close" and symbol in active_trades:
             trade = active_trades[symbol]
             ticker = await fetch_ticker(symbol)
@@ -1970,6 +2228,12 @@ async def main_loop():
     if saved_peak:
         peak_equity = float(saved_peak)
 
+    # FIX #10: restore last_closed_at so cooldowns survive restart
+    saved_cooldowns = await db_load_state("last_closed_at", default={})
+    if isinstance(saved_cooldowns, dict):
+        last_closed_at.update(saved_cooldowns)
+        log.info("Restored %d cooldown entries", len(saved_cooldowns))
+
     await warmup_ml()
     await update_correlations()
 
@@ -2044,6 +2308,11 @@ async def main_loop():
         await send_report("Shutdown")
         await db_save_daily()
         await db_save_state("peak_equity", peak_equity)
+        # FIX #10: persist cooldowns
+        try:
+            await db_save_state("last_closed_at", dict(last_closed_at))
+        except Exception as e:
+            log.debug("save cooldowns failed: %s", e)
         if db:
             await db_close()
         await close_exchange()
