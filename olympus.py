@@ -165,12 +165,14 @@ position_cache_time = 0.0
 correlation_matrix: Dict[str, Dict[str, float]] = {}
 ml_model = None
 ml_win_rate = 0.5
-equity_history: List[Tuple[float, float]] = []
+equity_history: deque = deque(maxlen=200)
 slippage_log: deque = deque(maxlen=1000)
 active_trades: Dict[str, Dict] = {}
 grid_levels: Dict[str, List[Dict]] = {}
 shutdown_event = None
 last_health_ping = 0.0
+maintenance_mode = False
+maintenance_until = 0.0
 last_closed_at: Dict[str, float] = {}
 mtf_cache: Dict[str, Tuple[float, Any]] = {}
 
@@ -1437,6 +1439,9 @@ async def check_risk() -> bool:
     if not bot_active or bot_paused:
         return False
 
+    if maintenance_mode:
+        return False
+
     equity = await fetch_balance()
     if equity <= 0:
         return False
@@ -1595,11 +1600,11 @@ async def grid_execute(symbol, upper, lower, grids=10, size_per_grid=0.0):
         if lp < price:
             o = await place_order(symbol, "buy", size_per_grid, "limit", lp)
             if o:
-                levels.append({"price": lp, "side": "buy", "order_id": o["id"], "status": "placed"})
+                levels.append({"price": lp, "side": "buy", "order_id": o["id"], "status": "placed", "placed_at": time.time()})
         elif lp > price:
             o = await place_order(symbol, "sell", size_per_grid, "limit", lp)
             if o:
-                levels.append({"price": lp, "side": "sell", "order_id": o["id"], "status": "placed"})
+                levels.append({"price": lp, "side": "sell", "order_id": o["id"], "status": "placed", "placed_at": time.time()})
     grid_levels[symbol] = levels
     log.info("Grid on %s: %d levels", symbol, len(levels))
 
@@ -1631,6 +1636,24 @@ async def grid_check():
                 pass
 
 
+async def grid_cleanup():
+    """Cancel grid orders older than 24 hours."""
+    max_age = 24 * 3600  # 24 hours
+    now = time.time()
+    for symbol, levels in list(grid_levels.items()):
+        cleaned = []
+        for level in levels:
+            if level["status"] == "placed" and now - level.get("placed_at", now) > max_age:
+                await cancel_order(symbol, level["order_id"])
+                log.info("Grid cleanup: cancelled stale order %s on %s", level["order_id"], symbol)
+            else:
+                cleaned.append(level)
+        if cleaned:
+            grid_levels[symbol] = cleaned
+        else:
+            del grid_levels[symbol]
+
+
 # ===========================================================================
 # FEAR & GREED, HEALTH MONITOR (Feature #9)
 # ===========================================================================
@@ -1650,9 +1673,26 @@ async def fetch_fear_greed() -> int:
     return 50
 
 
+def is_maintenance_error(exc) -> bool:
+    """Detect Bitget exchange maintenance errors."""
+    msg = str(exc).lower()
+    maintenance_indicators = [
+        "system maintenance", "maintenance", "under maintenance",
+        "system busy", "service unavailable",
+    ]
+    # Check for Bitget-specific maintenance error codes
+    for indicator in maintenance_indicators:
+        if indicator in msg:
+            return True
+    # Check for common HTTP 503
+    if "503" in str(exc):
+        return True
+    return False
+
+
 async def health_check():
     """Feature #9: ping exchange, auto-reconnect."""
-    global last_health_ping
+    global last_health_ping, maintenance_mode, maintenance_until
     try:
         if not exchange:
             await init_exchange()
@@ -1662,6 +1702,12 @@ async def health_check():
     except Exception as e:
         log.error("Health check failed: %s", e)
         await tg_send(f"\u26a0\ufe0f Verbindungsproblem: {e}")
+        if is_maintenance_error(e):
+            maintenance_mode = True
+            maintenance_until = time.time() + 300  # 5 min pause
+            log.warning("Exchange maintenance detected, pausing for 5 minutes")
+            await tg_send("Exchange Wartung erkannt - Pause 5 Minuten")
+            return  # Don't try to reconnect during maintenance
         try:
             await close_exchange()
             await init_exchange()
@@ -2006,9 +2052,6 @@ async def equity_snapshot():
         dd = (peak_equity - equity) / peak_equity if peak_equity > 0 else 0
         await db_save_equity(equity, dd)
         equity_history.append((time.time(), equity))
-        cutoff = time.time() - CFG["sprint_hours"] * 3600
-        while equity_history and equity_history[0][0] < cutoff:
-            equity_history.pop(0)
 
 
 async def check_daily_reset():
@@ -2074,7 +2117,7 @@ async def sync_active_trades():
 
 
 async def main_loop():
-    global bot_active, shutdown_event, peak_equity
+    global bot_active, shutdown_event, peak_equity, maintenance_mode, maintenance_until
 
     shutdown_event = asyncio.Event()
     log.info("OLYMPUS starting...")
@@ -2126,6 +2169,14 @@ async def main_loop():
                 break
 
             try:
+                if maintenance_mode:
+                    if time.time() > maintenance_until:
+                        maintenance_mode = False
+                        log.info("Maintenance pause ended, resuming")
+                    else:
+                        await asyncio.sleep(10)
+                        continue
+
                 await check_daily_reset()
 
                 if cycle_count % health_iv == 0:
@@ -2140,6 +2191,8 @@ async def main_loop():
 
                 if grid_levels:
                     await grid_check()
+                    if cycle_count % 100 == 0:  # Every ~500 seconds
+                        await grid_cleanup()
 
                 if bot_active and not bot_paused:
                     await scan_signals()
