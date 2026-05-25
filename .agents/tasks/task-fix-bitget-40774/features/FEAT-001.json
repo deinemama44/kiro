@@ -1,0 +1,29 @@
+{
+  "id": "FEAT-001",
+  "type": "fix",
+  "description": "Remove holdSide='net' from place_order() and replace with correct ccxt one-way mode handling to fix Bitget error 40774",
+  "status": "in_progress",
+  "steps": [
+    "In /projects/sandbox/kiro/olympus.py at the place_order() function (line 629-640), REMOVE the holdSide injection code: remove the lines `if \"holdSide\" not in params: params[\"holdSide\"] = \"net\"`. The holdSide parameter causes Bitget V2 API error 40774 because the /api/v2/mix/order/place-order endpoint does NOT accept holdSide for regular orders (only TPSL trigger orders use it).",
+    "Keep the `params = params or {}` line - it is still needed for other params like reduceOnly.",
+    "Verify all callers of place_order() are still correct: (a) close_position at line 1417 passes params={'reduceOnly': True} - this is correct, ccxt handles it as reduceOnly='YES'. (b) close_all at line 1476 passes params={'reduceOnly': True} - correct. (c) TP1 partial at line 1354 passes params={'reduceOnly': True} - correct. (d) pyramid at line 1381 passes no params - correct, no special param needed for opening. (e) place_smart at line 678 passes no params - correct. (f) grid_execute at lines 1656/1660 passes no params - correct. (g) grid_check at line 1691 passes no params - correct.",
+    "Update the CHANGELOG block at the top of the file. In the 'Previous Improvements' section, change item #1 from 'Added holdSide=\"net\" to all orders' to accurately describe the real fix: 'Removed holdSide=\"net\" from orders - this param is only valid for TPSL trigger orders and causes error 40774 on regular orders in one-way mode. ccxt handles one-way mode correctly by default (hedged=False).'",
+    "Add a NEW changelog entry at the top of the 'Previous Improvements' block (or add a new section above it) documenting this fix with date context, explaining: The original holdSide='net' fix was incorrect - it caused the very error it tried to fix. The correct behavior for Bitget V2 API one-way (unilateral) mode is: no holdSide needed for regular orders; reduceOnly=True for close orders (ccxt translates this correctly); ccxt defaults to hedged=False which is one-way mode.",
+    "Run python3 -m py_compile olympus.py to verify syntax is correct after changes."
+  ],
+  "acceptance_criteria": [
+    "The place_order() function does NOT add holdSide to params",
+    "The place_order() function still initializes params = params or {}",
+    "All existing callers (close_position, close_all, TP1, pyramid, grid_execute, grid_check, place_smart) work without holdSide",
+    "CHANGELOG is updated to document the fix with explanation of why holdSide was wrong",
+    "python3 -m py_compile olympus.py passes without errors"
+  ],
+  "verification": [
+    "python3 -m py_compile /projects/sandbox/kiro/olympus.py",
+    "grep -n 'holdSide' /projects/sandbox/kiro/olympus.py to confirm holdSide is only in CHANGELOG comments, not in code",
+    "grep -n 'def place_order' /projects/sandbox/kiro/olympus.py to verify function still exists",
+    "grep -A10 'def place_order' /projects/sandbox/kiro/olympus.py to verify the function body is clean"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

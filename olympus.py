@@ -48,8 +48,19 @@ All 22 bug fixes applied, all 15 new features implemented.
 # ===========================================================================
 # CHANGELOG - Previous Improvements
 # ===========================================================================
-# 1.  [CRITICAL] Bitget Error 40774 Fix: Added holdSide="net" to all orders
-#     for one-way position mode compatibility.
+# 0.  [CRITICAL] Bitget Error 40774 Root Cause Fix: REMOVED holdSide="net"
+#     from place_order(). The holdSide parameter is only valid for TPSL
+#     trigger orders (POST /api/v2/mix/order/place-tpsl-order) and was
+#     CAUSING error 40774 on all regular orders in one-way (unilateral)
+#     mode. The correct behavior: ccxt defaults to hedged=False (one-way
+#     mode), reduceOnly=True for close orders is translated by ccxt to
+#     reduceOnly='YES'. No holdSide parameter is needed for regular orders.
+#     The original item #1 below was the incorrect fix that introduced this
+#     error.
+# 1.  [REVERTED] Bitget Error 40774 Original Attempt: Previously added
+#     holdSide="net" to all orders - this was WRONG. The holdSide param is
+#     only accepted on TPSL trigger order endpoints, not on the regular
+#     place-order endpoint. Sending it caused the very error it tried to fix.
 # 2.  [CRITICAL] ML Label Bias Fix: Changed from long-only to 3-class
 #     (long/short/neutral) training so short signals are also learned.
 # 3.  [CRITICAL] Position Re-Sync: On restart, open positions from exchange
@@ -631,8 +642,6 @@ async def place_order(symbol, side, amount, order_type="market", price=None, par
         return None
     try:
         params = params or {}
-        if "holdSide" not in params:
-            params["holdSide"] = "net"
         order = await exchange.create_order(symbol, order_type, side, amount, price, params)
         return order
     except Exception as e:
