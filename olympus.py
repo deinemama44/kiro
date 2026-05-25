@@ -5,8 +5,86 @@ Single-file implementation. Python 3.9+ compatible.
 All 22 bug fixes applied, all 15 new features implemented.
 """
 
+# ===========================================================================
+# CHANGELOG - MAX AGGRO Update (what was changed and why)
+# ===========================================================================
+# 1.  max_concurrent 6 -> 8: More simultaneous positions to capture more
+#     opportunities across the 18-symbol universe.
+# 2.  portfolio_heat_max 0.40 -> 0.55: Allow more capital at risk at once
+#     so positions are not blocked by conservative heat cap.
+# 3.  pyramid_r 1.2 -> 0.8: Pyramid sooner (at 0.8R profit instead of 1.2R)
+#     to build winners faster before they reverse.
+# 4.  pyramid_size_pct 0.50 -> 0.65: Add more size on each pyramid to
+#     maximize winner exploitation.
+# 5.  max_trade_duration_hours 3 -> 12: Hold trades longer to capture full
+#     swing moves instead of cutting winners short.
+# 6.  hard_timeout_hours 5 -> 24: Allow trades a full day before forced
+#     close, matching the extended duration strategy.
+# 7.  cycle_sec 5 -> 3: Scan faster to catch signals earlier and reduce
+#     entry latency.
+# 8.  cache_ttl 15 -> 8: Fresher market data for faster reaction to
+#     changing conditions.
+# 9.  cooldown_after_win 3 -> 1: Almost no cooldown after wins to stay in
+#     the flow during hot streaks.
+# 10. cooldown_after_loss 15 -> 8: Shorter loss cooldown to get back in
+#     faster (drawdown limits still protect).
+# 11. cooldown_base 5 -> 2: Minimal base cooldown for maximum signal
+#     responsiveness.
+# 12. ml_confidence_threshold 0.42 -> 0.35: Lower ML gate so more trades
+#     pass through; accept slightly weaker ML conviction.
+# 13. mtf_min_score 1.5 -> 1.0: Lower multi-timeframe confluence
+#     requirement to allow more setups through.
+# 14. funding_threshold 0.001 -> 0.002: Tolerate higher funding rates
+#     to avoid missing strong setups due to funding costs.
+# 15. correlation_threshold 0.85 -> 0.92: Only block very highly
+#     correlated pairs, allowing more concurrent similar trades.
+# 16. session_vol_mult ALL -> 1.2: Trade at full (boosted) size in all
+#     sessions including off-hours/Asia to trade 24/7 aggressively.
+# 17. session_size_mult() floor 1.0: Never reduce size below 1.0x
+#     regardless of session, eliminating session-based size reduction.
+# 18. Multi-signal confidence boost: When multiple strategies fire on
+#     the same symbol in the same direction, boost confidence +0.05 per
+#     additional signal (capped +0.15) to prioritize high-conviction setups.
+# ===========================================================================
+# CHANGELOG - Previous Improvements
+# ===========================================================================
+# 0.  [CRITICAL] Bitget Error 40774 Root Cause Fix: REMOVED holdSide="net"
+#     from place_order(). The holdSide parameter is only valid for TPSL
+#     trigger orders (POST /api/v2/mix/order/place-tpsl-order) and was
+#     CAUSING error 40774 on all regular orders in one-way (unilateral)
+#     mode. The correct behavior: ccxt defaults to hedged=False (one-way
+#     mode), reduceOnly=True for close orders is translated by ccxt to
+#     reduceOnly='YES'. No holdSide parameter is needed for regular orders.
+#     The original item #1 below was the incorrect fix that introduced this
+#     error.
+# 1.  [REVERTED] Bitget Error 40774 Original Attempt: Previously added
+#     holdSide="net" to all orders - this was WRONG. The holdSide param is
+#     only accepted on TPSL trigger order endpoints, not on the regular
+#     place-order endpoint. Sending it caused the very error it tried to fix.
+# 2.  [CRITICAL] ML Label Bias Fix: Changed from long-only to 3-class
+#     (long/short/neutral) training so short signals are also learned.
+# 3.  [CRITICAL] Position Re-Sync: On restart, open positions from exchange
+#     are loaded into active_trades to prevent orphaned position management.
+# 4.  [CRITICAL] Kelly Formula Guard: Scales kelly sizing by trade history
+#     count (min 10% floor) to prevent extreme bets with insufficient data.
+# 5.  [IMPORTANT] Retry Specificity: fetch_ohlcv only retries network errors,
+#     not auth/insufficient funds/invalid order errors.
+# 6.  [IMPORTANT] Rate Limiting: Added 60s MTF cache + 100ms sleep between
+#     symbol scans to reduce API call bursts (72+/cycle -> staggered).
+# 7.  [IMPORTANT] Token Masking: Dashboard URL no longer logs full auth token.
+# 8.  [IMPORTANT] Bounded slippage_log: Changed to deque(maxlen=1000) to
+#     prevent unbounded memory growth.
+# 9.  [NICE] equity_history deque: Replaced List+pop(0) O(n) with
+#     deque(maxlen=200).
+# 10. [NICE] Maintenance Detection: Recognizes Bitget maintenance errors,
+#     pauses trading for 5min without closing positions.
+# 11. [NICE] Grid Cleanup: Stale grid orders (>24h) are automatically
+#     cancelled.
+# ===========================================================================
+
 import os
 import sys
+import re
 import json
 import time
 import signal
@@ -37,7 +115,7 @@ CFG = {
     "sprint_hours": 96,
     "risk_per_trade": 0.06,           # AGGRO: 6% pro Trade
     "max_risk_per_trade": 0.12,       # AGGRO: bis 12%
-    "max_concurrent": 6,              # AGGRO: 6 gleichzeitig
+    "max_concurrent": 8,              # MAX AGGRO: 8 gleichzeitig
     "leverage_min": 18,               # AGGRO: min 18x
     "leverage_max": 30,               # AGGRO: bis 30x
     "daily_loss_limit": 0.20,         # AGGRO: 20% Tageslimit
@@ -45,34 +123,34 @@ CFG = {
     "drawdown_recovery_threshold": 0.25,
     "drawdown_recovery_size_mult": 0.7,
     "drawdown_recovery_trades": 5,
-    "portfolio_heat_max": 0.40,       # AGGRO: 40% Heat
+    "portfolio_heat_max": 0.55,       # MAX AGGRO: 55% Heat
     "tp1_r": 0.6,                     # Schnellerer erster TP
     "tp1_pct": 0.20,                  # Weniger rausnehmen
     "tp2_r": 2.0,                     # Schnellerer voller TP
     "trail_activate_r": 1.0,          # Frueherer Trail
     "trail_atr_mult": 2.0,            # Engerer Trail
-    "pyramid_r": 1.2,                 # Frueher pyramiden
-    "pyramid_size_pct": 0.50,         # Mehr dazu
-    "max_trade_duration_hours": 3,    # Kuerzer halten
+    "pyramid_r": 0.8,                 # MAX AGGRO: Frueher pyramiden
+    "pyramid_size_pct": 0.65,         # MAX AGGRO: Mehr dazu
+    "max_trade_duration_hours": 12,   # MAX AGGRO: Laenger halten
     "max_trade_duration_min_r": 0.3,
-    "hard_timeout_hours": 5,
-    "cycle_sec": 5,                   # AGGRO: schnellerer Scan
-    "cache_ttl": 15,                  # Frischere Daten
+    "hard_timeout_hours": 24,         # MAX AGGRO: ganzer Tag
+    "cycle_sec": 3,                   # MAX AGGRO: schnellster Scan
+    "cache_ttl": 8,                   # MAX AGGRO: frischeste Daten
     "health_ping_sec": 30,
-    "cooldown_after_win": 3,          # AGGRO: fast kein Cooldown
-    "cooldown_after_loss": 15,        # AGGRO: kurzer Cooldown
-    "cooldown_base": 5,               # AGGRO: minimal
+    "cooldown_after_win": 1,          # MAX AGGRO: kein Cooldown
+    "cooldown_after_loss": 8,         # MAX AGGRO: minimaler Cooldown
+    "cooldown_base": 2,               # MAX AGGRO: ultra minimal
     "ml_retrain_hours": 3,            # Oefter trainieren
     "ml_min_samples": 30,             # Weniger Samples noetig
-    "ml_confidence_threshold": 0.42,  # AGGRO: niedrigere Schwelle
+    "ml_confidence_threshold": 0.35,  # MAX AGGRO: niedrigste Schwelle
     "timeframes": ["1m", "5m", "15m", "1h"],
-    "mtf_min_score": 1.5,             # AGGRO: weniger Confluence noetig
+    "mtf_min_score": 1.0,             # MAX AGGRO: minimale Confluence
     "sessions": {"asia": (0, 8), "london": (8, 14), "ny": (14, 21), "off": (21, 24)},
-    "session_vol_mult": {"asia": 0.9, "london": 1.0, "ny": 1.1, "off": 0.7},
-    "funding_threshold": 0.001,       # AGGRO: hoehere Funding toleriert
+    "session_vol_mult": {"asia": 1.2, "london": 1.2, "ny": 1.2, "off": 1.2},  # MAX AGGRO: volle Size alle Sessions
+    "funding_threshold": 0.002,       # MAX AGGRO: hoechste Funding toleriert
     "margin_ratio_warn": 0.15,
     "margin_reduce_pct": 0.30,
-    "correlation_threshold": 0.85,    # AGGRO: weniger Blocking
+    "correlation_threshold": 0.92,    # MAX AGGRO: minimales Blocking
     "correlation_window": 30,
     "symbols": [
         "BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT",
@@ -165,14 +243,29 @@ position_cache_time = 0.0
 correlation_matrix: Dict[str, Dict[str, float]] = {}
 ml_model = None
 ml_win_rate = 0.5
-equity_history: List[Tuple[float, float]] = []
-slippage_log: List[Dict] = []
+equity_history: deque = deque(maxlen=200)
+slippage_log: deque = deque(maxlen=1000)
 active_trades: Dict[str, Dict] = {}
 grid_levels: Dict[str, List[Dict]] = {}
 shutdown_event = None
 last_health_ping = 0.0
+maintenance_mode = False
+maintenance_until = 0.0
 last_closed_at: Dict[str, float] = {}
+mtf_cache: Dict[str, Tuple[float, Any]] = {}
 
+
+# Build retry-safe exception tuple for network errors
+_NETWORK_EXCEPTIONS = (IOError, OSError, ConnectionError, TimeoutError)
+try:
+    import ccxt.async_support as _ccxt_check
+    _NETWORK_EXCEPTIONS = _NETWORK_EXCEPTIONS + (
+        _ccxt_check.NetworkError,
+        _ccxt_check.RequestTimeout,
+        _ccxt_check.ExchangeNotAvailable,
+    )
+except (ImportError, AttributeError):
+    pass
 
 # ===========================================================================
 # HELPERS (Bug #19 fix: sf logs unexpected, Bug #20 fix: retry specific exc)
@@ -222,8 +315,8 @@ def get_session() -> str:
 
 
 def session_size_mult() -> float:
-    """Feature #2: position size multiplier based on session."""
-    return CFG["session_vol_mult"].get(get_session(), 0.8)
+    """Feature #2: position size multiplier based on session. MAX AGGRO: floor 1.0"""
+    return max(1.0, CFG["session_vol_mult"].get(get_session(), 1.0))
 
 
 def cooldown_seconds() -> int:
@@ -400,6 +493,15 @@ async def db_win_rate(lookback=100) -> float:
     return wins / len(rows)
 
 
+async def db_trade_count() -> int:
+    """Return total number of closed trades in DB."""
+    if not db:
+        return 0
+    async with db.execute("SELECT COUNT(*) FROM trades WHERE status='closed'") as cur:
+        row = await cur.fetchone()
+    return int(row[0]) if row else 0
+
+
 # ===========================================================================
 # EXCHANGE LAYER (Bug #10, #11, #12 fixes)
 # ===========================================================================
@@ -438,7 +540,7 @@ async def close_exchange():
             pass
 
 
-@retry(max_attempts=3, delay=2.0, exceptions=(Exception,))
+@retry(max_attempts=3, delay=2.0, exceptions=_NETWORK_EXCEPTIONS)
 async def fetch_ohlcv(symbol: str, timeframe: str = "5m", limit: int = 100):
     """Fetch candles with cache (Bug #10, #11: longer TTL, batched)."""
     cache_key = f"{symbol}_{timeframe}"
@@ -725,6 +827,12 @@ def detect_rsi_divergence(closes, period=14) -> str:
 
 async def mtf_score(symbol: str) -> Tuple[float, str]:
     """Score signal confluence across timeframes."""
+    cache_key = f"mtf_{symbol}"
+    now = time.time()
+    if cache_key in mtf_cache:
+        ct, cached_result = mtf_cache[cache_key]
+        if now - ct < 60:
+            return cached_result
     bull, bear = 0.0, 0.0
     for tf in CFG["timeframes"]:
         candles = await fetch_ohlcv(symbol, tf, 100)
@@ -748,10 +856,13 @@ async def mtf_score(symbol: str) -> Tuple[float, str]:
         elif rsi > 65:
             bear += 0.5
     if bull >= CFG["mtf_min_score"] and bull > bear:
-        return bull, "long"
-    if bear >= CFG["mtf_min_score"] and bear > bull:
-        return bear, "short"
-    return 0.0, "none"
+        result = (bull, "long")
+    elif bear >= CFG["mtf_min_score"] and bear > bull:
+        result = (bear, "short")
+    else:
+        result = (0.0, "none")
+    mtf_cache[cache_key] = (now, result)
+    return result
 
 
 # ===========================================================================
@@ -885,8 +996,20 @@ async def train_ml():
             if not future_window:
                 continue
             future_high = max(c[2] for c in future_window)
+            future_low = min(c[3] for c in future_window)
             current = candles[i][4]
-            label = 1 if (future_high - current) / current > 0.003 else 0
+            long_move = (future_high - current) / current
+            short_move = (current - future_low) / current
+            is_long = long_move > 0.003
+            is_short = short_move > 0.003
+            if is_long and is_short:
+                label = 1 if long_move >= short_move else 2
+            elif is_long:
+                label = 1
+            elif is_short:
+                label = 2
+            else:
+                label = 0
             X_all.append(features)
             y_all.append(label)
     if len(X_all) < CFG["ml_min_samples"]:
@@ -907,12 +1030,16 @@ async def train_ml():
         log.error("ML training failed: %s", e)
 
 
-def ml_predict(features) -> Tuple[float, float]:
+def ml_predict_directional(features) -> Tuple[float, float]:
+    """Return (long_probability, short_probability) from 3-class model."""
     if ml_model is None or not features or len(features) != 10:
         return 0.5, 0.5
     try:
         proba = ml_model.predict_proba([features])[0]
-        return float(proba[1]), float(max(proba))
+        classes = list(ml_model.classes_)
+        long_prob = float(proba[classes.index(1)]) if 1 in classes else 0.5
+        short_prob = float(proba[classes.index(2)]) if 2 in classes else 0.5
+        return long_prob, short_prob
     except Exception:
         return 0.5, 0.5
 
@@ -1064,6 +1191,9 @@ async def kelly_size(confidence: float, equity: float) -> float:
         kelly = 0.01
     else:
         kelly = min(kelly, 0.25)
+    # Scale down kelly if insufficient trade history (floor at 10% to avoid deadlock)
+    trade_count = await db_trade_count()
+    kelly *= max(0.1, min(1.0, trade_count / 30))
     size_pct = kelly * confidence * CFG["risk_per_trade"] / 0.02
     size_pct *= session_size_mult()
     if drawdown_recovery_remaining > 0:
@@ -1371,6 +1501,9 @@ async def check_risk() -> bool:
     if not bot_active or bot_paused:
         return False
 
+    if maintenance_mode:
+        return False
+
     equity = await fetch_balance()
     if equity <= 0:
         return False
@@ -1443,6 +1576,8 @@ async def scan_signals():
         if is_correlated_blocked(symbol):
             continue
 
+        await asyncio.sleep(0.1)
+
         try:
             candles = await fetch_ohlcv(symbol, "5m", 200)
         except Exception:
@@ -1455,26 +1590,35 @@ async def scan_signals():
         if mtf_sc < CFG["mtf_min_score"] or mtf_dir == "none":
             continue
 
-        # Run strategies
+        # Run strategies - MAX AGGRO: multi-signal confidence boost
         best_signal = None
         best_conf = 0.0
+        matching_count = 0
         for strat_fn in ALL_STRATEGIES:
             try:
                 sig = await strat_fn(symbol, candles)
-                if sig and sig["confidence"] > best_conf:
+                if sig:
                     if ((mtf_dir == "long" and sig["side"] == "buy") or
                             (mtf_dir == "short" and sig["side"] == "sell")):
-                        best_signal = sig
-                        best_conf = sig["confidence"]
+                        matching_count += 1
+                        if sig["confidence"] > best_conf:
+                            best_signal = sig
+                            best_conf = sig["confidence"]
             except Exception as e:
                 log.error("Strategy %s error on %s: %s", strat_fn.__name__, symbol, e)
 
         if not best_signal:
             continue
 
+        # Multi-signal confidence boost: +0.05 per additional signal, capped at +0.15
+        if matching_count > 1:
+            bonus = min(0.15, (matching_count - 1) * 0.05)
+            best_signal["confidence"] = best_conf + bonus
+
         # ML check
         features = build_features(candles)
-        ml_prob, ml_conf = ml_predict(features)
+        ml_long, ml_short = ml_predict_directional(features)
+        ml_conf = ml_long if best_signal["side"] == "buy" else ml_short
         if ml_conf < CFG["ml_confidence_threshold"]:
             continue
         best_signal["confidence"] = (best_signal["confidence"] + ml_conf) / 2
@@ -1526,11 +1670,11 @@ async def grid_execute(symbol, upper, lower, grids=10, size_per_grid=0.0):
         if lp < price:
             o = await place_order(symbol, "buy", size_per_grid, "limit", lp)
             if o:
-                levels.append({"price": lp, "side": "buy", "order_id": o["id"], "status": "placed"})
+                levels.append({"price": lp, "side": "buy", "order_id": o["id"], "status": "placed", "placed_at": time.time()})
         elif lp > price:
             o = await place_order(symbol, "sell", size_per_grid, "limit", lp)
             if o:
-                levels.append({"price": lp, "side": "sell", "order_id": o["id"], "status": "placed"})
+                levels.append({"price": lp, "side": "sell", "order_id": o["id"], "status": "placed", "placed_at": time.time()})
     grid_levels[symbol] = levels
     log.info("Grid on %s: %d levels", symbol, len(levels))
 
@@ -1562,6 +1706,24 @@ async def grid_check():
                 pass
 
 
+async def grid_cleanup():
+    """Cancel grid orders older than 24 hours."""
+    max_age = 24 * 3600  # 24 hours
+    now = time.time()
+    for symbol, levels in list(grid_levels.items()):
+        cleaned = []
+        for level in levels:
+            if level["status"] == "placed" and now - level.get("placed_at", now) > max_age:
+                await cancel_order(symbol, level["order_id"])
+                log.info("Grid cleanup: cancelled stale order %s on %s", level["order_id"], symbol)
+            else:
+                cleaned.append(level)
+        if cleaned:
+            grid_levels[symbol] = cleaned
+        else:
+            del grid_levels[symbol]
+
+
 # ===========================================================================
 # FEAR & GREED, HEALTH MONITOR (Feature #9)
 # ===========================================================================
@@ -1581,9 +1743,26 @@ async def fetch_fear_greed() -> int:
     return 50
 
 
+def is_maintenance_error(exc) -> bool:
+    """Detect Bitget exchange maintenance errors."""
+    msg = str(exc).lower()
+    maintenance_indicators = [
+        "system maintenance", "maintenance", "under maintenance",
+        "system busy", "service unavailable",
+    ]
+    # Check for Bitget-specific maintenance error codes
+    for indicator in maintenance_indicators:
+        if indicator in msg:
+            return True
+    # Check for common HTTP 503 (word boundary to avoid matching codes like 50301)
+    if re.search(r'\b503\b', str(exc)):
+        return True
+    return False
+
+
 async def health_check():
     """Feature #9: ping exchange, auto-reconnect."""
-    global last_health_ping
+    global last_health_ping, maintenance_mode, maintenance_until
     try:
         if not exchange:
             await init_exchange()
@@ -1593,6 +1772,12 @@ async def health_check():
     except Exception as e:
         log.error("Health check failed: %s", e)
         await tg_send(f"\u26a0\ufe0f Verbindungsproblem: {e}")
+        if is_maintenance_error(e):
+            maintenance_mode = True
+            maintenance_until = time.time() + 300  # 5 min pause
+            log.warning("Exchange maintenance detected, pausing for 5 minutes")
+            await tg_send("Exchange Wartung erkannt - Pause 5 Minuten")
+            return  # Don't try to reconnect during maintenance
         try:
             await close_exchange()
             await init_exchange()
@@ -1858,7 +2043,8 @@ async def start_dashboard():
     await runner.setup()
     site = web.TCPSite(runner, CFG["dash_host"], CFG["dash_port"])
     await site.start()
-    log.info("Dashboard: http://%s:%d/?token=%s", CFG["dash_host"], CFG["dash_port"], DASH_TOKEN)
+    masked_token = DASH_TOKEN[:4] + "***" if len(DASH_TOKEN) > 4 else "***"
+    log.info("Dashboard: http://%s:%d/?token=%s", CFG["dash_host"], CFG["dash_port"], masked_token)
     return runner
 
 
@@ -1936,9 +2122,6 @@ async def equity_snapshot():
         dd = (peak_equity - equity) / peak_equity if peak_equity > 0 else 0
         await db_save_equity(equity, dd)
         equity_history.append((time.time(), equity))
-        cutoff = time.time() - CFG["sprint_hours"] * 3600
-        while equity_history and equity_history[0][0] < cutoff:
-            equity_history.pop(0)
 
 
 async def check_daily_reset():
@@ -1952,12 +2135,59 @@ async def check_daily_reset():
 
 
 # ===========================================================================
+# POSITION SYNC ON RESTART
+# ===========================================================================
+
+
+async def sync_active_trades():
+    """Re-sync active_trades from exchange positions after restart."""
+    positions = await fetch_positions_once()
+    if not positions:
+        return
+    for pos in positions:
+        symbol = pos.get("symbol", "")
+        contracts = float(pos.get("contracts", 0))
+        if contracts <= 0 or symbol in active_trades:
+            continue
+        entry = float(pos.get("entryPrice", 0) or 0)
+        side_raw = pos.get("side", "long")
+        side = "buy" if side_raw == "long" else "sell"
+        # Fetch candles to calculate ATR for SL defaults
+        try:
+            candles = await fetch_ohlcv(symbol, "5m", 50)
+        except Exception:
+            candles = None
+        if candles and len(candles) >= 15:
+            highs = [c[2] for c in candles]
+            lows = [c[3] for c in candles]
+            closes = [c[4] for c in candles]
+            atr = calc_atr(highs, lows, closes)
+        else:
+            atr = entry * 0.01  # fallback 1%
+        mult = 1 if side == "buy" else -1
+        sl_price = entry - 2 * atr * mult
+        active_trades[symbol] = {
+            "id": None, "side": side, "entry": entry,
+            "weighted_entry": entry, "size": contracts,
+            "sl": sl_price, "sl_dist_original": 2 * atr,
+            "tp1": entry + 2 * atr * CFG["tp1_r"] * mult,
+            "tp2": entry + 4 * atr * mult, "trail_active": False, "trail_price": None,
+            "strategy": "restored", "confidence": 0.5, "atr": atr,
+            "leverage": int(pos.get("leverage", CFG["leverage_min"]) or CFG["leverage_min"]),
+            "opened_at": time.time(),
+            "tp1_hit": False, "pyramided": False,
+        }
+        log.info("RESTORED %s %s %s @ %s | SL=%s", side.upper(), symbol,
+                 contracts, sf(entry), sf(sl_price))
+
+
+# ===========================================================================
 # MAIN LOOP
 # ===========================================================================
 
 
 async def main_loop():
-    global bot_active, shutdown_event, peak_equity
+    global bot_active, shutdown_event, peak_equity, maintenance_mode, maintenance_until
 
     shutdown_event = asyncio.Event()
     log.info("OLYMPUS starting...")
@@ -1971,6 +2201,7 @@ async def main_loop():
         peak_equity = float(saved_peak)
 
     await warmup_ml()
+    await sync_active_trades()
     await update_correlations()
 
     dash_runner = await start_dashboard()
@@ -2008,6 +2239,14 @@ async def main_loop():
                 break
 
             try:
+                if maintenance_mode:
+                    if time.time() > maintenance_until:
+                        maintenance_mode = False
+                        log.info("Maintenance pause ended, resuming")
+                    else:
+                        await asyncio.sleep(10)
+                        continue
+
                 await check_daily_reset()
 
                 if cycle_count % health_iv == 0:
@@ -2022,6 +2261,8 @@ async def main_loop():
 
                 if grid_levels:
                     await grid_check()
+                    if cycle_count % 100 == 0:  # Every ~500 seconds
+                        await grid_cleanup()
 
                 if bot_active and not bot_paused:
                     await scan_signals()
