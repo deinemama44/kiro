@@ -2,7 +2,7 @@
   "id": "FEAT-001",
   "type": "fix",
   "description": "Remove holdSide='net' from place_order() and replace with correct ccxt one-way mode handling to fix Bitget error 40774",
-  "status": "in_progress",
+  "status": "completed",
   "steps": [
     "In /projects/sandbox/kiro/olympus.py at the place_order() function (line 629-640), REMOVE the holdSide injection code: remove the lines `if \"holdSide\" not in params: params[\"holdSide\"] = \"net\"`. The holdSide parameter causes Bitget V2 API error 40774 because the /api/v2/mix/order/place-order endpoint does NOT accept holdSide for regular orders (only TPSL trigger orders use it).",
     "Keep the `params = params or {}` line - it is still needed for other params like reduceOnly.",
@@ -25,5 +25,5 @@
     "grep -A10 'def place_order' /projects/sandbox/kiro/olympus.py to verify the function body is clean"
   ],
   "blocked_reason": null,
-  "findings": ""
+  "findings": "Successfully removed holdSide='net' from place_order(). Verified with py_compile (syntax OK) and grep (holdSide only in CHANGELOG comments, not in executable code). CHANGELOG updated with item #0 documenting the root cause fix and item #1 marked as REVERTED."
 }
