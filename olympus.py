@@ -6,7 +6,47 @@ All 22 bug fixes applied, all 15 new features implemented.
 """
 
 # ===========================================================================
-# CHANGELOG - Recent Improvements (what was done and why)
+# CHANGELOG - MAX AGGRO Update (what was changed and why)
+# ===========================================================================
+# 1.  max_concurrent 6 -> 8: More simultaneous positions to capture more
+#     opportunities across the 18-symbol universe.
+# 2.  portfolio_heat_max 0.40 -> 0.55: Allow more capital at risk at once
+#     so positions are not blocked by conservative heat cap.
+# 3.  pyramid_r 1.2 -> 0.8: Pyramid sooner (at 0.8R profit instead of 1.2R)
+#     to build winners faster before they reverse.
+# 4.  pyramid_size_pct 0.50 -> 0.65: Add more size on each pyramid to
+#     maximize winner exploitation.
+# 5.  max_trade_duration_hours 3 -> 12: Hold trades longer to capture full
+#     swing moves instead of cutting winners short.
+# 6.  hard_timeout_hours 5 -> 24: Allow trades a full day before forced
+#     close, matching the extended duration strategy.
+# 7.  cycle_sec 5 -> 3: Scan faster to catch signals earlier and reduce
+#     entry latency.
+# 8.  cache_ttl 15 -> 8: Fresher market data for faster reaction to
+#     changing conditions.
+# 9.  cooldown_after_win 3 -> 1: Almost no cooldown after wins to stay in
+#     the flow during hot streaks.
+# 10. cooldown_after_loss 15 -> 8: Shorter loss cooldown to get back in
+#     faster (drawdown limits still protect).
+# 11. cooldown_base 5 -> 2: Minimal base cooldown for maximum signal
+#     responsiveness.
+# 12. ml_confidence_threshold 0.42 -> 0.35: Lower ML gate so more trades
+#     pass through; accept slightly weaker ML conviction.
+# 13. mtf_min_score 1.5 -> 1.0: Lower multi-timeframe confluence
+#     requirement to allow more setups through.
+# 14. funding_threshold 0.001 -> 0.002: Tolerate higher funding rates
+#     to avoid missing strong setups due to funding costs.
+# 15. correlation_threshold 0.85 -> 0.92: Only block very highly
+#     correlated pairs, allowing more concurrent similar trades.
+# 16. session_vol_mult ALL -> 1.2: Trade at full (boosted) size in all
+#     sessions including off-hours/Asia to trade 24/7 aggressively.
+# 17. session_size_mult() floor 1.0: Never reduce size below 1.0x
+#     regardless of session, eliminating session-based size reduction.
+# 18. Multi-signal confidence boost: When multiple strategies fire on
+#     the same symbol in the same direction, boost confidence +0.05 per
+#     additional signal (capped +0.15) to prioritize high-conviction setups.
+# ===========================================================================
+# CHANGELOG - Previous Improvements
 # ===========================================================================
 # 1.  [CRITICAL] Bitget Error 40774 Fix: Added holdSide="net" to all orders
 #     for one-way position mode compatibility.
@@ -64,7 +104,7 @@ CFG = {
     "sprint_hours": 96,
     "risk_per_trade": 0.06,           # AGGRO: 6% pro Trade
     "max_risk_per_trade": 0.12,       # AGGRO: bis 12%
-    "max_concurrent": 6,              # AGGRO: 6 gleichzeitig
+    "max_concurrent": 8,              # MAX AGGRO: 8 gleichzeitig
     "leverage_min": 18,               # AGGRO: min 18x
     "leverage_max": 30,               # AGGRO: bis 30x
     "daily_loss_limit": 0.20,         # AGGRO: 20% Tageslimit
@@ -72,34 +112,34 @@ CFG = {
     "drawdown_recovery_threshold": 0.25,
     "drawdown_recovery_size_mult": 0.7,
     "drawdown_recovery_trades": 5,
-    "portfolio_heat_max": 0.40,       # AGGRO: 40% Heat
+    "portfolio_heat_max": 0.55,       # MAX AGGRO: 55% Heat
     "tp1_r": 0.6,                     # Schnellerer erster TP
     "tp1_pct": 0.20,                  # Weniger rausnehmen
     "tp2_r": 2.0,                     # Schnellerer voller TP
     "trail_activate_r": 1.0,          # Frueherer Trail
     "trail_atr_mult": 2.0,            # Engerer Trail
-    "pyramid_r": 1.2,                 # Frueher pyramiden
-    "pyramid_size_pct": 0.50,         # Mehr dazu
-    "max_trade_duration_hours": 3,    # Kuerzer halten
+    "pyramid_r": 0.8,                 # MAX AGGRO: Frueher pyramiden
+    "pyramid_size_pct": 0.65,         # MAX AGGRO: Mehr dazu
+    "max_trade_duration_hours": 12,   # MAX AGGRO: Laenger halten
     "max_trade_duration_min_r": 0.3,
-    "hard_timeout_hours": 5,
-    "cycle_sec": 5,                   # AGGRO: schnellerer Scan
-    "cache_ttl": 15,                  # Frischere Daten
+    "hard_timeout_hours": 24,         # MAX AGGRO: ganzer Tag
+    "cycle_sec": 3,                   # MAX AGGRO: schnellster Scan
+    "cache_ttl": 8,                   # MAX AGGRO: frischeste Daten
     "health_ping_sec": 30,
-    "cooldown_after_win": 3,          # AGGRO: fast kein Cooldown
-    "cooldown_after_loss": 15,        # AGGRO: kurzer Cooldown
-    "cooldown_base": 5,               # AGGRO: minimal
+    "cooldown_after_win": 1,          # MAX AGGRO: kein Cooldown
+    "cooldown_after_loss": 8,         # MAX AGGRO: minimaler Cooldown
+    "cooldown_base": 2,               # MAX AGGRO: ultra minimal
     "ml_retrain_hours": 3,            # Oefter trainieren
     "ml_min_samples": 30,             # Weniger Samples noetig
-    "ml_confidence_threshold": 0.42,  # AGGRO: niedrigere Schwelle
+    "ml_confidence_threshold": 0.35,  # MAX AGGRO: niedrigste Schwelle
     "timeframes": ["1m", "5m", "15m", "1h"],
-    "mtf_min_score": 1.5,             # AGGRO: weniger Confluence noetig
+    "mtf_min_score": 1.0,             # MAX AGGRO: minimale Confluence
     "sessions": {"asia": (0, 8), "london": (8, 14), "ny": (14, 21), "off": (21, 24)},
-    "session_vol_mult": {"asia": 0.9, "london": 1.0, "ny": 1.1, "off": 0.7},
-    "funding_threshold": 0.001,       # AGGRO: hoehere Funding toleriert
+    "session_vol_mult": {"asia": 1.2, "london": 1.2, "ny": 1.2, "off": 1.2},  # MAX AGGRO: volle Size alle Sessions
+    "funding_threshold": 0.002,       # MAX AGGRO: hoechste Funding toleriert
     "margin_ratio_warn": 0.15,
     "margin_reduce_pct": 0.30,
-    "correlation_threshold": 0.85,    # AGGRO: weniger Blocking
+    "correlation_threshold": 0.92,    # MAX AGGRO: minimales Blocking
     "correlation_window": 30,
     "symbols": [
         "BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT",
@@ -264,8 +304,8 @@ def get_session() -> str:
 
 
 def session_size_mult() -> float:
-    """Feature #2: position size multiplier based on session."""
-    return CFG["session_vol_mult"].get(get_session(), 0.8)
+    """Feature #2: position size multiplier based on session. MAX AGGRO: floor 1.0"""
+    return max(1.0, CFG["session_vol_mult"].get(get_session(), 1.0))
 
 
 def cooldown_seconds() -> int:
@@ -1541,22 +1581,30 @@ async def scan_signals():
         if mtf_sc < CFG["mtf_min_score"] or mtf_dir == "none":
             continue
 
-        # Run strategies
+        # Run strategies - MAX AGGRO: multi-signal confidence boost
         best_signal = None
         best_conf = 0.0
+        matching_count = 0
         for strat_fn in ALL_STRATEGIES:
             try:
                 sig = await strat_fn(symbol, candles)
-                if sig and sig["confidence"] > best_conf:
+                if sig:
                     if ((mtf_dir == "long" and sig["side"] == "buy") or
                             (mtf_dir == "short" and sig["side"] == "sell")):
-                        best_signal = sig
-                        best_conf = sig["confidence"]
+                        matching_count += 1
+                        if sig["confidence"] > best_conf:
+                            best_signal = sig
+                            best_conf = sig["confidence"]
             except Exception as e:
                 log.error("Strategy %s error on %s: %s", strat_fn.__name__, symbol, e)
 
         if not best_signal:
             continue
+
+        # Multi-signal confidence boost: +0.05 per additional signal, capped at +0.15
+        if matching_count > 1:
+            bonus = min(0.15, (matching_count - 1) * 0.05)
+            best_signal["confidence"] = best_conf + bonus
 
         # ML check
         features = build_features(candles)
